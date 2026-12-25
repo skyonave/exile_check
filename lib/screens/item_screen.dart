@@ -26,6 +26,7 @@ class ItemScreen extends StatefulWidget {
     super.key,
     required this.check,
     this.layout,
+    this.resume,
     this.onTradeOpen,
     required this.market,
     this.artwork,
@@ -45,6 +46,7 @@ class ItemScreen extends StatefulWidget {
   });
   final PriceCheck? check;
   final OverlayLayout? layout;
+  final Map<String, dynamic>? resume;
   final ValueChanged<bool>? onTradeOpen;
   final bool refreshFailed;
   final String currency, display, hotkey;
@@ -58,10 +60,10 @@ class ItemScreen extends StatefulWidget {
   final VoidCallback onClose, onPaste, onDrag;
 
   @override
-  State<ItemScreen> createState() => _ItemScreenState();
+  State<ItemScreen> createState() => ItemScreenState();
 }
 
-class _ItemScreenState extends State<ItemScreen> {
+class ItemScreenState extends State<ItemScreen> {
   List<Criterion> _filters = [];
   List<String> _leagues = [];
   List<String>? _names;
@@ -158,6 +160,7 @@ class _ItemScreenState extends State<ItemScreen> {
         filter.enabled = true;
       }
     }
+    if (widget.resume case final saved?) _restore(saved);
     if (_hiddenName) unawaited(_lookupNames(check));
     final initial = market.league;
     _leagues = [initial];
@@ -169,13 +172,76 @@ class _ItemScreenState extends State<ItemScreen> {
     if (initial != market.league) _leagueChanged();
   }
 
+  Map<String, dynamic>? snapshot() {
+    final check = widget.check;
+    if (check == null) return null;
+    return {
+      'item': check.item.raw,
+      'exactBase': _exactBase,
+      'corruption': _corruption.name,
+      'identification': _identification.name,
+      'unique': _uniqueName,
+      'filters': [
+        for (final f in _filters)
+          {
+            'label': f.label,
+            'id': f.id,
+            'enabled': f.enabled,
+            'bounds': [
+              for (final p in f.parts) [p.min, p.max],
+            ],
+          },
+      ],
+    };
+  }
+
+  void _restore(Map<String, dynamic> saved) {
+    _exactBase = saved['exactBase'] == true;
+    _corruption =
+        Corruption.values
+            .where((v) => v.name == saved['corruption'])
+            .firstOrNull ??
+        _corruption;
+    _identification =
+        Identification.values
+            .where((v) => v.name == saved['identification'])
+            .firstOrNull ??
+        _identification;
+    if (saved['unique'] case final String name) _uniqueName = name;
+    if (saved['filters'] case final List filters) {
+      for (final (i, f) in _filters.indexed) {
+        if (i >= filters.length) break;
+        final row = filters[i];
+        if (row is! Map || row['label'] != f.label) continue;
+        final source = f.sourceChoices
+            .where((v) => v.name == row['id'])
+            .firstOrNull;
+        if (source != null) f.setSource(source, true);
+        if (row['id'] == 'explicit' && f.sourceChoices.isNotEmpty) {
+          f.setSource(f.sourceChoices.first, false);
+        }
+        if (row['id'] != f.id) continue;
+        f.enabled = row['enabled'] == true;
+        if (row['bounds'] case final List bounds) {
+          for (final (j, p) in f.parts.indexed) {
+            if (j >= bounds.length) break;
+            if (bounds[j] case [String low, String high]) {
+              p.min = low;
+              p.max = high;
+            }
+          }
+        }
+      }
+    }
+  }
+
   Future<void> _lookupNames(PriceCheck check) async {
     try {
       final names = await market.uniqueNames(check);
       if (!mounted || check != widget.check) return;
       setState(() {
         _names = names;
-        _uniqueName = names.singleOrNull;
+        if (!names.contains(_uniqueName)) _uniqueName = names.singleOrNull;
       });
     } on Exception {
       if (mounted && check == widget.check) setState(() => _names = []);

@@ -1,0 +1,149 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:archive/archive.dart';
+import 'package:exile_check/screens/overlay_layout.dart';
+import 'package:exile_check/screens/update_strip.dart';
+import 'package:exile_check/services/release_updates.dart';
+import 'package:exile_check/services/update_controller.dart';
+import 'package:exile_check/services/update_package.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Release release(String version) => Release.newer({
+  'draft': false,
+  'prerelease': false,
+  'tag_name': 'v$version',
+  'assets': [
+    {
+      'name': 'exile-check-win64.zip',
+      'state': 'uploaded',
+      'size': 1,
+      'digest': 'sha256:${'0' * 64}',
+    },
+  ],
+}, current: '0.2.0')!;
+
+class FakeUpdates extends ReleaseUpdates {
+  Release? next = release('0.2.1');
+  int attempts = 0;
+  final done = Completer<void>();
+  @override
+  Future<Release?> check() async => next;
+  @override
+  Future<void> install(
+    Release release, {
+    required void Function(double) progress,
+    required Future<String?> Function() snapshot,
+  }) async {
+    attempts++;
+    progress(0.35);
+    await done.future;
+  }
+}
+
+void main() {
+  testWidgets(
+    'update notification is compact, on demand, with progress and a single restart',
+    (tester) async {
+      final source = FakeUpdates();
+      var restarts = 0;
+      final controller = UpdateController(() async {
+        restarts++;
+      }, source: source);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(width: 390, child: UpdateStrip(controller)),
+          ),
+        ),
+      );
+      expect(find.text('Обновить'), findsNothing);
+      await controller.check();
+      await tester.pump();
+      expect(find.text('v0.2.1'), findsOneWidget);
+      expect(source.attempts, 0);
+      await tester.tap(find.text('Обновить'));
+      await tester.pump();
+      expect(find.text('Загрузка 35%'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await tester.tap(find.text('Обновить'));
+      await tester.pump();
+      expect(source.attempts, 1);
+      expect(restarts, 0);
+      source.done.complete();
+      await tester.pump();
+      expect(restarts, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  test('never installs a release replaced since the notification', () async {
+    final source = FakeUpdates();
+    final controller = UpdateController(
+      () async => fail('restart'),
+      source: source,
+    );
+    await controller.check();
+    source.next = release('0.2.2');
+    await controller.check(install: true);
+    expect(source.attempts, 0);
+    expect(controller.available?.version, '0.2.2');
+    expect(controller.busy, isFalse);
+  });
+  test(
+    'update strip leaves a gap and stays inside the monitor when trade expands',
+    () {
+      for (final size in [
+        const Size(500, 700),
+        const Size(1280, 720),
+        const Size(1920, 1080),
+      ]) {
+        final work = const Offset(-200, 10) & size;
+        const extra = UpdateStrip.height + UpdateStrip.gap;
+        final fit = OverlayLayout.fit(
+          work,
+          equipment: true,
+          lines: 40,
+          noticeHeight: extra,
+        );
+        for (final open in [true, false]) {
+          final rect = fit.bounds(open);
+          expect(rect.top, greaterThanOrEqualTo(work.top));
+          expect(rect.top + extra, fit.editor.top);
+          expect(rect.bottom, lessThanOrEqualTo(work.bottom));
+        }
+      }
+    },
+  );
+  test(
+    'untrusted archive entries cannot escape the stage or replace unrelated files',
+    () {
+      final root = Directory.systemTemp.createTempSync('exile-zip-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      for (final path in [
+        'data/../../bad.txt',
+        '../bad.txt',
+        'C:/bad.txt',
+        r'data\..\..\bad.txt',
+        'data/aux.txt',
+        'data/item:stream',
+        'unins000.exe',
+        'data/app.so',
+      ]) {
+        final stage = root.createTempSync('stage-');
+        final zip = File('${stage.path}/package.zip');
+        final archive = Archive()..addFile(ArchiveFile(path, 1, [1]));
+        zip.writeAsBytesSync(ZipEncoder().encode(archive));
+        expect(
+          () => extractUpdate(zip, stage),
+          throwsFormatException,
+          reason: path,
+        );
+        expect(File('${root.path}/bad.txt').existsSync(), isFalse);
+      }
+      expect(
+        UpdateLaunch.parse(['--updated=.exile-swap-../bad'], root: root),
+        isNull,
+      );
+    },
+  );
+}

@@ -116,6 +116,44 @@ PriceCheck sample(String name) => PriceCheck(
 void main() {
   late FakeMarket market;
   setUp(() => market = FakeMarket());
+  testWidgets(
+    'restart restores the item and socket filters without a Trade request',
+    (tester) async {
+      final key = GlobalKey<ItemScreenState>();
+      Future<void> render(Map<String, dynamic>? resume) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ItemScreen(
+              key: key,
+              check: sample('base'),
+              resume: resume,
+              market: market,
+              error: null,
+              onClose: () {},
+              onPaste: () {},
+              onDrag: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await render(null);
+      final state = key.currentState!.snapshot()!;
+      final sockets = (state['filters'] as List).singleWhere(
+        (f) => f['id'] == 'rune_sockets',
+      );
+      sockets['enabled'] = true;
+      sockets['bounds'] = [
+        ['2', '3'],
+      ];
+      state['exactBase'] = false;
+      await tester.pumpWidget(const SizedBox());
+      await render(state);
+      expect(key.currentState!.snapshot(), equals(state));
+      expect(market.requests, isEmpty);
+    },
+  );
   Future<void> show(
     WidgetTester tester,
     String? name, {

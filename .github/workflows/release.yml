@@ -42,7 +42,9 @@ jobs:
         shell: pwsh
         run: |
           $out = 'build/windows/x64/runner/Release'
-          if (!(Test-Path "$out/data/app.so")) { throw 'Missing Flutter application' }
+          foreach ($file in @('data/app.so', 'exile_check.exe', 'exile_apply.exe')) {
+            if (!(Test-Path "$out/$file")) { throw "Missing $file" }
+          }
           Compress-Archive -Path "$out/*" -DestinationPath build/exile-check-win64.zip
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (!(Test-Path $compiler)) {

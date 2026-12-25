@@ -1,5 +1,5 @@
 name: exile_check
-version: 0.1.0-beta.2+2
+version: 0.2.0+3
 
 description: Path of exile 2 utils, price check, etc.
 publish_to: 'none'
@@ -12,6 +12,7 @@ dependencies:
   flutter:
     sdk: flutter
 
+  archive: ^4.0.7
   crypto: ^3.0.7
   ffi: ^2.2.0
   hotkey_manager: ^0.2.3

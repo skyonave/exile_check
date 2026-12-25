@@ -11,7 +11,7 @@ void main() {
     'prerelease': false,
     'assets': [
       <String, dynamic>{
-        'name': 'exile-check-setup.exe',
+        'name': 'exile-check-win64.zip',
         'size': 4,
         'digest': 'sha256:${sha256.convert(data)}',
         'state': 'uploaded',
@@ -40,7 +40,7 @@ void main() {
     final r = Release.newer(manifest('v1.10.0'), current: '1.2.3')!;
     expect(
       r.uri.toString(),
-      'https://github.com/skyonave/exile_check/releases/download/v1.10.0/exile-check-setup.exe',
+      'https://github.com/skyonave/exile_check/releases/download/v1.10.0/exile-check-win64.zip',
     );
     expect(
       ReleaseUpdates.validRedirect(

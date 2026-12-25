@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'services/diagnostics.dart';
 import 'services/release_updates.dart';
+import 'services/update_controller.dart';
+import 'services/update_package.dart';
 import 'dart:ffi' hide Size;
 import 'package:ffi/ffi.dart';
 import 'package:win32/win32.dart'
@@ -15,7 +17,7 @@ import 'package:flutter/services.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
-void main() async {
+void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   diagnostics.install();
   await windowManager.ensureInitialized();
@@ -58,75 +60,50 @@ void main() async {
     await rootBundle.loadString('assets/artwork/trade.json'),
   );
   runApp(
-    App(catalog: catalog, assets: assets, changeTray: TrayManager.language),
+    App(
+      catalog: catalog,
+      assets: assets,
+      launch: UpdateLaunch.parse(args),
+      updates: TrayManager.updates,
+      changeTray: TrayManager.language,
+    ),
   );
 }
 
 final class TrayManager implements TrayListener {
-  static final _updates = ReleaseUpdates();
-  static Release? _new;
-  static bool _en = false, _busy = false, _failed = false, _checked = false;
+  static final updates = UpdateController(_restart);
+  static bool _en = false;
   static Timer? _timer;
+  static Future<void> _restart() async {
+    diagnostics.event('exit-update');
+    _timer?.cancel();
+    try {
+      await trayManager.destroy();
+    } finally {
+      await windowManager.destroy();
+    }
+  }
+
+  static String? _lastStatus;
+  static void _refreshMenu() {
+    final status = updates.installing ? 'installing' : updates.status(_en);
+    if (_lastStatus == status) return;
+    _lastStatus = status;
+    unawaited(language(_en));
+  }
+
   static Future<void> setupTray() async {
     await trayManager.setIcon('assets/ico/icon.ico');
     await trayManager.setToolTip('Exile Check');
 
     await language(false);
     trayManager.addListener(TrayManager());
+    updates.addListener(_refreshMenu);
     _timer = Timer.periodic(
       ReleaseUpdates.interval,
-      (_) => unawaited(_check()),
+      (_) => unawaited(updates.check()),
     );
-    unawaited(_check());
-  }
-
-  static String _status(bool en) {
-    if (_busy) {
-      return _new == null
-          ? (en ? 'Checking…' : 'Проверка…')
-          : (en ? 'Downloading…' : 'Загрузка…');
-    }
-    if (_failed) {
-      return en ? 'Update failed · retry' : 'Ошибка обновления · повторить';
-    }
-    if (_new case final release?) {
-      return en
-          ? 'Install ${release.version} and exit'
-          : 'Установить ${release.version} и выйти';
-    }
-    if (_checked) {
-      return en ? 'v$appVersion · up to date' : 'v$appVersion · обновлений нет';
-    }
-    return en ? 'Check for updates' : 'Проверить обновления';
-  }
-
-  static Future<void> _check({bool install = false}) async {
-    if (_busy) return;
-    _busy = true;
-    _failed = false;
-    final selected = _new;
-    await language(_en);
-    try {
-      _new = await _updates.check();
-      _checked = true;
-      if (install &&
-          selected != null &&
-          _new?.version == selected.version &&
-          _new?.digest == selected.digest) {
-        await _updates.install(_new!);
-        diagnostics.event('exit-update');
-        _timer?.cancel();
-        await trayManager.destroy();
-        await windowManager.destroy();
-        return;
-      }
-    } on Exception {
-      _failed = true;
-      _new = null;
-    } finally {
-      _busy = false;
-    }
-    await language(_en);
+    unawaited(updates.check());
   }
 
   static Future<void> language(bool en) async {
@@ -137,9 +114,19 @@ final class TrayManager implements TrayListener {
           key: 'open',
           label: en ? 'Open Exile Check' : 'Открыть Exile Check',
         ),
-        MenuItem(key: 'update', label: _status(en), disabled: _busy),
+        MenuItem(
+          key: 'update',
+          label: updates.installing
+              ? (en ? 'Updating…' : 'Обновление…')
+              : updates.status(en),
+          disabled: updates.busy,
+        ),
         MenuItem.separator(),
-        MenuItem(key: 'exit', label: en ? 'Exit' : 'Выход'),
+        MenuItem(
+          key: 'exit',
+          disabled: updates.installing,
+          label: en ? 'Exit' : 'Выход',
+        ),
       ],
     );
 
@@ -161,10 +148,10 @@ final class TrayManager implements TrayListener {
   @override
   void onTrayMenuItemClick(MenuItem menuItem) async {
     if (menuItem.key == 'update') {
-      await _check(install: _new != null);
+      await updates.check(install: updates.available != null);
       return;
     }
-    if (menuItem.key == 'exit') {
+    if (menuItem.key == 'exit' && !updates.installing) {
       diagnostics.event('exit-tray');
       _timer?.cancel();
       await trayManager.destroy();

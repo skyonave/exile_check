@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'update_package.dart';
 import 'package:crypto/crypto.dart';
 
 const appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.1.0-beta.2',
+  defaultValue: '0.2.0',
 );
 const _repo = 'skyonave/exile_check';
-const _asset = 'exile-check-setup.exe';
+const _asset = 'exile-check-win64.zip';
 const _limit = 128 * 1024 * 1024;
 final _version = RegExp(
   r'^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$',
@@ -60,8 +62,12 @@ class Release {
     return Release._(version, size, hash.substring(7));
   }
 
-  Future<File> verifyAndSave(Stream<List<int>> data, Directory dir) async {
-    final partial = File('${dir.path}/setup.part');
+  Future<File> verifyAndSave(
+    Stream<List<int>> data,
+    Directory dir, {
+    void Function(double)? progress,
+  }) async {
+    final partial = File('${dir.path}/update.part');
     final out = partial.openWrite();
     try {
       var received = 0;
@@ -70,6 +76,7 @@ class Release {
           received += bytes.length;
           if (received > size) throw const FormatException('Oversized update');
           out.add(bytes);
+          progress?.call(received / size);
         }
       } finally {
         await out.close();
@@ -134,9 +141,14 @@ class ReleaseUpdates {
     }
   }
 
-  Future<void> install(Release release) async {
+  Future<void> install(
+    Release release, {
+    required void Function(double) progress,
+    required Future<String?> Function() snapshot,
+  }) async {
+    final root = File(Platform.resolvedExecutable).parent;
+    final temp = await root.createTemp('.exile-swap-');
     final client = _client();
-    final temp = await Directory.systemTemp.createTemp('ExileCheck-');
     var started = false;
     try {
       var uri = release.uri;
@@ -156,18 +168,14 @@ class ReleaseUpdates {
         if (reply.statusCode != 200) {
           throw HttpException('Download ${reply.statusCode}');
         }
-        final setup = await release.verifyAndSave(
+        final zip = await release.verifyAndSave(
           reply.timeout(const Duration(seconds: 25)),
           temp,
+          progress: progress,
         );
-        // Only reached from the explicit tray action. Inno runs as the current
-        // user and offers to relaunch after a successful installation.
-        await Process.start(
-          setup.path,
-          const <String>[],
-          mode: ProcessStartMode.detached,
-          workingDirectory: temp.path,
-        );
+        await Isolate.run(() => extractUpdate(zip, temp));
+        await zip.delete();
+        await armUpdate(temp, snapshot);
         started = true;
         return;
       }
@@ -176,9 +184,7 @@ class ReleaseUpdates {
       client.close(force: true);
       if (!started) {
         try {
-          final file = File('${temp.path}/$_asset');
-          if (await file.exists()) await file.delete();
-          await temp.delete();
+          await temp.delete(recursive: true);
         } on IOException {
           /* Best effort. */
         }

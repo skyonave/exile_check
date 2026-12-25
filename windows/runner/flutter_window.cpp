@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "startup_notice.h"
 
 #include <optional>
 
@@ -29,6 +30,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterStartupNotice(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

@@ -1,3 +1,9 @@
+import 'dart:async';
+import '../services/diagnostics.dart';
+import '../services/release_updates.dart';
+import '../services/update_controller.dart';
+import '../services/update_package.dart';
+import 'update_strip.dart';
 import 'overlay_layout.dart';
 import '../services/chat_bindings.dart';
 import 'chat_settings.dart';
@@ -29,8 +35,12 @@ class App extends StatefulWidget {
     required this.catalog,
     required this.assets,
     required this.changeTray,
+    required this.updates,
+    this.launch,
   });
   final TradeAssets assets;
+  final UpdateController updates;
+  final UpdateLaunch? launch;
   final ValueChanged<bool> changeTray;
 
   final ItemCatalog catalog;
@@ -141,6 +151,9 @@ class _AppState extends State<App> with WindowListener {
     }
   }
 
+  GlobalKey<ItemScreenState> _screen = GlobalKey();
+  Map<String, dynamic>? _resume;
+  late bool _offer;
   final _navigator = GlobalKey<NavigatorState>();
   final _artwork = PoeArtwork();
   late final _market = LiveMarket(_artwork);
@@ -202,14 +215,81 @@ class _AppState extends State<App> with WindowListener {
     } on IOException {
       // Default to the clipboard language.
     }
+    _offer = widget.updates.available != null;
+    widget.updates.addListener(_offerChanged);
+    widget.updates.snapshot = _snapshot;
     _chat.start();
     windowManager.addListener(this);
-    registerShortcut(_key, _pressed);
+    final binding = registerShortcut(_key, _pressed);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await binding;
+      if (!mounted) return;
+      final launch = widget.launch;
+      if (launch != null) {
+        try {
+          final raw = launch.readSession();
+          if (raw != null) {
+            final saved = jsonDecode(raw) as Map<String, dynamic>;
+            final item = const ItemParser().tryParse(saved['item'] as String);
+            if (item != null) {
+              final asset = widget.assets.forItem(item);
+              setState(() {
+                _screen = GlobalKey();
+                _resume = saved;
+                _result = PriceCheck(
+                  item,
+                  widget.catalog.lookup(item),
+                  asset: asset,
+                );
+                _icon = asset == null ? _artwork.localIcon(_result!) : null;
+                _checked = true;
+              });
+              widget.changeTray(_en);
+              await _fit();
+              await windowManager.show();
+              await WidgetsBinding.instance.endOfFrame;
+            }
+          }
+        } catch (error, stack) {
+          diagnostics.error('resume', error, stack);
+        }
+        if (launch.rollback) diagnostics.event('rollback');
+        unawaited(launch.ready());
+      }
+      final message = launch?.rollback == true
+          ? (_en ? 'Previous version restored' : 'Возвращена предыдущая версия')
+          : launch != null
+          ? (_en ? 'Updated to v$appVersion' : 'Обновлено до v$appVersion')
+          : (_en ? 'Running' : 'Запущен');
+      try {
+        await const MethodChannel('exile_check/startup').invokeMethod<void>(
+          'show',
+          'Exile Check  ·  $message  ·  ${shortcutLabel(_key, _en)}',
+        );
+      } on MissingPluginException {
+        // Widget tests do not create native windows.
+      }
+    });
     HardwareKeyboard.instance.addHandler(_keyboard);
+  }
+
+  Future<String?> _snapshot() async {
+    if (!await windowManager.isVisible()) return null;
+    final saved = _screen.currentState?.snapshot();
+    return saved == null ? null : jsonEncode(saved);
+  }
+
+  void _offerChanged() {
+    final show = widget.updates.available != null;
+    if (_offer == show || !mounted) return;
+    setState(() => _offer = show);
+    if (!_busy) unawaited(_fit());
   }
 
   @override
   void dispose() {
+    widget.updates.removeListener(_offerChanged);
+    widget.updates.snapshot = null;
     _chat.stop();
     _artwork.close();
     _market.close();
@@ -273,6 +353,8 @@ class _AppState extends State<App> with WindowListener {
       final asset = item == null ? null : widget.assets.forItem(item);
       setState(() {
         _layout = null;
+        _screen = GlobalKey();
+        _resume = null;
         _tradeOpen = false;
         _result = item == null
             ? null
@@ -327,8 +409,13 @@ class _AppState extends State<App> with WindowListener {
           ? 0
           : Criterion.from(item).fold<int>(0, (n, f) => n + f.parts.length);
       final small = item == null || _result!.ninjaOnly;
-      final layout = OverlayLayout.fit(work, equipment: !small, lines: lines);
-      final next = layout.bounds(false);
+      final layout = OverlayLayout.fit(
+        work,
+        equipment: !small,
+        lines: lines,
+        noticeHeight: _offer ? UpdateStrip.height + UpdateStrip.gap : 0,
+      );
+      final next = layout.bounds(_tradeOpen);
       if (!mounted) return;
       setState(() => _layout = layout);
       await windowManager.setMinimumSize(
@@ -391,41 +478,56 @@ class _AppState extends State<App> with WindowListener {
         },
         child: child,
       ),
-      home: ItemScreen(
-        key: ObjectKey(_result),
-        layout: _layout,
-        onTradeOpen: _resizeTrade,
-        refreshFailed: _copyFailed && _result != null,
-        currency: _currency,
-        display: _display,
-        onDisplay: (v) {
-          _display = v;
-          _save(_displayFile, v);
-        },
-        onBind: _record,
-        onChat: _configureChat,
-        recording: _recording,
-        hotkey: _recording
-            ? _badKey
-                  ? (_en ? 'Unavailable · Esc' : 'Недоступно · Esc')
-                  : (_en ? 'Press keys…' : 'Нажми клавиши…')
-            : shortcutLabel(_key, _en),
-        onCurrency: _chooseCurrency,
-        check: _result,
-        artwork: _icon,
-        market: _market,
-        error: !_checked || _result != null
-            ? null
-            : _copyFailed
-            ? (_en
-                  ? 'Copy failed. Hover over the item and try again.'
-                  : 'Не удалось скопировать предмет. Наведи курсор и повтори.')
-            : (_en
-                  ? 'Paste item text from PoE 2 in English or Russian.'
-                  : 'Нужен текст предмета из PoE 2 на русском или английском.'),
-        onPaste: () => _check(copy: false),
-        onDrag: _drag,
-        onClose: _close,
+      home: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_offer) ...[
+            SizedBox(
+              width: _layout?.editor.width ?? double.infinity,
+              child: UpdateStrip(widget.updates),
+            ),
+            const SizedBox(height: UpdateStrip.gap),
+          ],
+          Expanded(
+            child: ItemScreen(
+              key: _screen,
+              resume: _resume,
+              layout: _layout,
+              onTradeOpen: _resizeTrade,
+              refreshFailed: _copyFailed && _result != null,
+              currency: _currency,
+              display: _display,
+              onDisplay: (v) {
+                _display = v;
+                _save(_displayFile, v);
+              },
+              onBind: _record,
+              onChat: _configureChat,
+              recording: _recording,
+              hotkey: _recording
+                  ? _badKey
+                        ? (_en ? 'Unavailable · Esc' : 'Недоступно · Esc')
+                        : (_en ? 'Press keys…' : 'Нажми клавиши…')
+                  : shortcutLabel(_key, _en),
+              onCurrency: _chooseCurrency,
+              check: _result,
+              artwork: _icon,
+              market: _market,
+              error: !_checked || _result != null
+                  ? null
+                  : _copyFailed
+                  ? (_en
+                        ? 'Copy failed. Hover over the item and try again.'
+                        : 'Не удалось скопировать предмет. Наведи курсор и повтори.')
+                  : (_en
+                        ? 'Paste item text from PoE 2 in English or Russian.'
+                        : 'Нужен текст предмета из PoE 2 на русском или английском.'),
+              onPaste: () => _check(copy: false),
+              onDrag: _drag,
+              onClose: _close,
+            ),
+          ),
+        ],
       ),
     ),
   );
