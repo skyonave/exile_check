@@ -1,0 +1,70 @@
+import '../parser/lexicon.dart' show keyOf;
+
+// Only category slugs go into a request. Item names are compared locally.
+const artworkCategories = {
+  'Claws': ['Когти'],
+  'Daggers': ['Кинжалы'],
+  'Wands': ['Жезлы'],
+  'One_Hand_Swords': ['Одноручные мечи'],
+  'One_Hand_Axes': ['Одноручные топоры'],
+  'One_Hand_Maces': ['Одноручные булавы'],
+  'Sceptres': ['Скипетры'],
+  'Spears': ['Копья'],
+  'Flails': ['Кистени'],
+  'Bows': ['Луки'],
+  'Staves': ['Посохи'],
+  'Two_Hand_Swords': ['Двуручные мечи'],
+  'Two_Hand_Axes': ['Двуручные топоры'],
+  'Two_Hand_Maces': ['Двуручные булавы'],
+  'Quarterstaves': ['Боевые посохи'],
+  'Crossbows': ['Самострелы', 'Арбалеты'],
+  'Traps': ['Ловушки'],
+  'Talismans': ['Талисманы'],
+  'Quivers': ['Колчаны'],
+  'Shields': ['Щиты'],
+  'Targes': ['Тарджеты'],
+  'Tower_Shields': ['Ростовые щиты'],
+  'Bucklers': ['Баклеры'],
+  'Foci': ['Фокусы', 'Фокусы силы'],
+  'Gloves': ['Перчатки'],
+  'Boots': ['Сапоги', 'Обувь'],
+  'Body_Armours': ['Нательные доспехи'],
+  'Helmets': ['Шлемы'],
+  'Amulets': ['Амулеты'],
+  'Rings': ['Кольца'],
+  'Belts': ['Пояса'],
+  'Life_Flasks': ['Флаконы жизни'],
+  'Mana_Flasks': ['Флаконы маны'],
+  'Charms': ['Обереги'],
+  'Jewels': ['Самоцветы'],
+  'Relics': ['Реликвии'],
+  'Stackable_Currency': ['Валюта', 'Складываемая валюта', 'Currency'],
+  'Augment': ['Усилители', 'Augments', 'Socketables', 'Руны', 'Runes'],
+  'Omen': ['Предзнаменования', 'Omens'],
+  'Liquid_Emotions': ['Жидкие эмоции'],
+  'Essence': ['Сущности', 'Essences'],
+  'Splinter': ['Осколки', 'Splinters'],
+  'Catalysts': ['Катализаторы'],
+  'Map_Fragments': ['Обрывки карт', 'Фрагменты карт'],
+  'Misc_Map_Items': ['Прочие предметы карт'],
+  'Inscribed_Ultimatum': ['Начертанные Ультиматумы', 'Inscribed Ultimatums'],
+  'Trial_Coins': ['Монеты Испытания'],
+  'Pinnacle_Keys': ['Верховные ключи'],
+  'Vault_Keys': ['Ключи от хранилищ'],
+  'Skill_Gems': [
+    'Камни умений',
+    'Active Skill Gems',
+    'Необработанные камни умений',
+  ],
+  'Support_Gems': ['Камни поддержки', 'Support Skill Gems'],
+  'Waystones': ['Путевые камни'],
+  'Tablet': ['Плитки', 'Precursor Tablets'],
+};
+
+final _sections = {
+  for (final section in artworkCategories.entries)
+    for (final label in [section.key.replaceAll('_', ' '), ...section.value])
+      keyOf(label): section.key,
+};
+
+String? itemSection(String itemClass) => _sections[keyOf(itemClass)];

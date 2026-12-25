@@ -1,0 +1,621 @@
+import 'categories.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'stat_aliases.dart';
+
+import '../parser/lexicon.dart';
+import '../parser/item.dart';
+import 'filters.dart';
+import 'market_http.dart';
+import 'ninja.dart';
+import 'price_check.dart';
+
+typedef LotMod = ({
+  String text,
+  String source,
+  String id,
+  String tier,
+  String ranges,
+  String? name,
+});
+
+class Listing {
+  const Listing(
+    this.price,
+    this.currency,
+    this.seller,
+    this.indexed,
+    this.item, {
+    this.stock,
+    this.pay,
+    this.receive,
+  });
+  final num price;
+  final String currency, seller;
+  final DateTime? indexed;
+  final Json item;
+  final num? stock, pay, receive;
+  num? converted(DivineRates? rates, String target) =>
+      target.isEmpty || target == currency
+      ? price
+      : rates?.exchange(price, currency, target);
+
+  String get label => '${amount(price)} ${unit(currency)}';
+  String get name => _clean(item['name']?.toString() ?? '');
+  String get base =>
+      _clean((item['typeLine'] ?? item['baseType'] ?? '').toString());
+  Uri? get icon {
+    final url = Uri.tryParse(item['icon']?.toString() ?? '');
+    if (url == null ||
+        url.scheme != 'https' ||
+        url.host != 'web.poecdn.com' ||
+        url.userInfo.isNotEmpty ||
+        url.port != 443 ||
+        !url.path.startsWith('/gen/image/')) {
+      return null;
+    }
+    return url;
+  }
+
+  String get title => [
+    item['name'],
+    item['typeLine'] ?? item['baseType'],
+  ].whereType<String>().where((s) => s.isNotEmpty).map(_clean).join(' · ');
+
+  static String _clean(String text) => text.replaceAllMapped(
+    RegExp(r'\[([^\[\]]+)\]'),
+    (match) => match[1]!.split('|').last,
+  );
+
+  Iterable<LotMod> get modifiers sync* {
+    for (final key in [
+      'sanctumMods',
+      'enchantMods',
+      'runeMods',
+      'implicitMods',
+      'explicitMods',
+      'fracturedMods',
+      'craftedMods',
+      'desecratedMods',
+      'mutatedMods',
+      'scourgeMods',
+      'sanctifiedMods',
+      'veiledMods',
+    ]) {
+      final entries = item[key];
+      if (entries is! List) continue;
+      for (final entry in entries) {
+        final data = object(entry);
+        final text = entry is String ? entry : data['description'];
+        if (text is! String || text.isEmpty) continue;
+        final mods = rows(data['mods']);
+        final tags = mods.map((m) => m['tier']).whereType<String>().toSet();
+        final ranges = [
+          for (final m in mods)
+            for (final r in rows(m['magnitudes']))
+              if (r['min'] != null && r['max'] != null && r['min'] != r['max'])
+                '${r['min']}–${r['max']}',
+        ];
+        // Trade can put fractured and desecrated lines inside explicitMods.
+        final id = (data['hash']?.toString() ?? '').replaceFirst('stat.', '');
+        final source = id.split('.').first;
+        yield (
+          text: _clean(text).replaceAll(RegExp(r'\s*\r?\n\s*'), ' '),
+          source: const {'fractured', 'desecrated', 'crafted'}.contains(source)
+              ? source
+              : key.replaceFirst('Mods', ''),
+          id: id,
+          tier: tags.join('/'),
+          ranges: ranges.join(' · '),
+          name: mods.singleOrNull?['name']?.toString(),
+        );
+      }
+    }
+  }
+
+  num? indexedValue(String id) => number(object(item['extended'])[id]);
+
+  // extended may include projected quality. Compare the displayed rolls.
+  Map<String, num> get displayed {
+    final values = <String, num>{};
+    num? aps;
+    final damage = <String, num>{};
+    for (final p in rows(item['properties'])) {
+      final field = fieldLabels[keyOf(_clean('${p['name']}'))];
+      final raw = _values(p['values']);
+      final value = num.tryParse(raw.replaceAll('%', '').replaceAll(',', '.'));
+      final id = const {
+        Field.armour: 'ar',
+        Field.evasion: 'ev',
+        Field.energyShield: 'es',
+        Field.ward: 'ward',
+        Field.criticalChance: 'crit',
+        Field.attacksPerSecond: 'aps',
+        Field.quality: 'quality',
+      }[field];
+      if (id != null && value != null) values[id] = value;
+      if (field == Field.attacksPerSecond) aps = value;
+      final key = switch (field) {
+        Field.physical => 'pdps',
+        Field.elemental ||
+        Field.cold ||
+        Field.lightning ||
+        Field.fire => 'edps',
+        Field.chaos => 'chaos',
+        _ => null,
+      };
+      if (key == null) continue;
+      for (final hit in RegExp(r'(\d+)\s*[-–]\s*(\d+)').allMatches(raw)) {
+        damage[key] =
+            (damage[key] ?? 0) + (num.parse(hit[1]!) + num.parse(hit[2]!)) / 2;
+      }
+    }
+    if (aps != null && damage.isNotEmpty) {
+      num total = 0;
+      for (final e in damage.entries) {
+        final dps = e.value * aps;
+        values[e.key] = (dps * 100).round() / 100;
+        total += dps;
+      }
+      values['dps'] = (total * 100).round() / 100;
+    }
+    return values;
+  }
+
+  String properties(String key, {bool omitDefences = false}) => [
+    for (final p in rows(item[key]))
+      if ((!omitDefences ||
+              !const {
+                Field.armour,
+                Field.evasion,
+                Field.energyShield,
+                Field.ward,
+              }.contains(fieldLabels[keyOf(_clean('${p['name']}'))])) &&
+          p['name'] is String &&
+          _values(p['values']).isNotEmpty)
+        _clean('${p['name']} ${_values(p['values'])}'),
+  ].join('   ·   ');
+
+  List<String> get details => [
+    if (stock != null)
+      'Запас $stock  ·  ${amount(pay!)} ${unit(currency)} за ${amount(receive!)} шт.',
+    if (item['ilvl'] != null) 'Уровень предмета ${item['ilvl']}',
+    if (rows(item['sockets']).isNotEmpty)
+      'Гнёзда ${rows(item['sockets']).length}',
+    for (final key in ['dps', 'pdps', 'edps'])
+      if (number(object(item['extended'])[key]) case final dps? when dps > 0)
+        '${key.toUpperCase()}  ${amount(dps)}',
+    for (final key in ['properties', 'requirements', 'grantedSkills'])
+      if (properties(key) case final line when line.isNotEmpty) line,
+    for (final m in modifiers)
+      [
+        m.text,
+        [m.tier, m.ranges].where((v) => v.isNotEmpty).join(' '),
+      ].where((v) => v.isNotEmpty).join('  ·  '),
+    if (item['corrupted'] == true) 'Осквернено',
+  ];
+
+  static String _values(Object? data) => data is List
+      ? data.whereType<List>().map((v) => v.firstOrNull).nonNulls.join(', ')
+      : '';
+
+  static Listing? parse(Json row, {String? want, String? have}) {
+    final listing = object(row['listing']);
+    final item = object(row['item']);
+    final seller = object(listing['account'])['name']?.toString() ?? '—';
+    final time = DateTime.tryParse('${listing['indexed']}');
+    if (want != null) {
+      for (final offer in rows(listing['offers'])) {
+        final ex = object(offer['exchange']), it = object(offer['item']);
+        final pay = number(ex['amount']),
+            get = number(it['amount']),
+            stock = number(it['stock']);
+        if (ex['currency'] != have ||
+            it['currency'] != want ||
+            pay == null ||
+            get == null ||
+            pay <= 0 ||
+            get <= 0 ||
+            stock == null ||
+            stock < get) {
+          continue;
+        }
+        return Listing(
+          pay / get,
+          have!,
+          seller,
+          time,
+          item,
+          stock: stock,
+          pay: pay,
+          receive: get,
+        );
+      }
+      return null;
+    }
+    final price = object(listing['price']);
+    final cost = number(price['amount']), currency = price['currency'];
+    if (item.isEmpty || cost == null || cost <= 0 || currency is! String) {
+      return null;
+    }
+    return Listing(cost, currency, seller, time, item);
+  }
+}
+
+/// Additional rows are fetched only on demand. They never enter the price sample.
+class LotPages {
+  LotPages(this._ids, this._fetch);
+  final List<String> _ids;
+  final Future<List<Listing>> Function(List<String>) _fetch;
+  final extra = <Listing>[];
+  int _offset = 0;
+  bool get available => _offset < _ids.length;
+  Future<void>? _pending;
+  Future<void> next() =>
+      _pending ??= _load().whenComplete(() => _pending = null);
+  Future<void> _load() async {
+    if (!available) return;
+    final chunk = _ids.skip(_offset).take(10).toList();
+    extra.addAll(await _fetch(chunk));
+    _offset += chunk.length;
+  }
+}
+
+class Results {
+  const Results(
+    this.total,
+    this.lots, {
+    this.link,
+    this.statIds = const {},
+    this.more,
+  });
+
+  ({num value, String currency, int count})? average(
+    DivineRates? rates, [
+    String display = '',
+  ]) {
+    final prices = lots
+        .take(20)
+        .where((l) => l.price.isFinite && l.price > 0 && l.currency.isNotEmpty)
+        .toList();
+    if (prices.isEmpty) return null;
+    final target = display.isNotEmpty
+        ? display
+        : prices.map((l) => l.currency).toSet().singleOrNull ??
+              (rates == null ? prices.first.currency : 'divine');
+    num sum = 0;
+    var n = 0;
+    for (final l in prices) {
+      final v = l.converted(rates, target);
+      if (v == null) continue;
+      sum += v;
+      n++;
+    }
+    if (n == 0) return null;
+    final mean = sum / n;
+    final ex = rates?.perDiv['exalted'];
+    if (display.isEmpty &&
+        target == 'divine' &&
+        mean < 1 &&
+        ex != null &&
+        ex > 0) {
+      return (value: mean * ex, currency: 'exalted', count: n);
+    }
+    return (value: mean, currency: target, count: n);
+  }
+
+  final LotPages? more;
+  final Set<String> statIds;
+  final int total;
+  final List<Listing> lots;
+  final Uri? link;
+}
+
+class Trade {
+  Trade(this.cache);
+  final MarketCache cache;
+  final _aliases = <String, StatAliases>{};
+  final _probes = <String, DateTime>{};
+  final _learning = <String, Future<void>>{};
+  int _revision = 0;
+
+  // A base-specific reference is useful for guaranteed implicit/unique mods.
+  // Its prices and link must never escape into the user's results.
+  Future<void> _learnBase(
+    Uri url,
+    String league,
+    Json reference,
+    StatAliases aliases,
+  ) async {
+    final key = '$url ${jsonEncode(reference)}';
+    final active = _learning[key];
+    if (active != null) return active;
+    _probes.removeWhere((_, until) => !until.isAfter(cache.now()));
+    if (_probes.containsKey(key)) return;
+    final task = _request(url, reference, league, limit: 10).then((
+      sample,
+    ) async {
+      await _remember(sample, aliases);
+      _probes[key] = cache.now().add(MarketCache.ttl);
+    });
+    _learning[key] = task;
+    try {
+      await task;
+    } finally {
+      _learning.remove(key);
+    }
+  }
+
+  Future<void> _remember(Results result, StatAliases aliases) async {
+    await aliases.ready;
+    for (final lot in result.lots) {
+      for (final m in lot.modifiers) {
+        aliases.observe(m.text, m.id);
+      }
+    }
+    await aliases.flush();
+  }
+
+  final _recent = <String, ({DateTime expires, Results result})>{};
+  final _pending = <String, Future<Results>>{};
+  DateTime? _lastPost;
+  int _scheduled = 0;
+  static const _api = '/api/trade2';
+
+  Future<List<Json>> _entries(String host, String type) async {
+    final s = await cache.get(
+      Uri.https(host, '$_api/data/$type'),
+      valid: (v) =>
+          rows(object(v)['result']).any((g) => rows(g['entries']).isNotEmpty),
+    );
+    return rows(
+      object(s.data)['result'],
+    ).expand((g) => rows(g['entries'])).toList();
+  }
+
+  Future<List<String>> uniqueNames(PoeItem item) async {
+    final host = item.english ? 'www.pathofexile.com' : 'ru.pathofexile.com';
+    final entries = await _entries(host, 'items');
+    return entries
+        .where(
+          (e) =>
+              e['type'] == item.baseType &&
+              object(e['flags'])['unique'] == true,
+        )
+        .map((e) => e['name'])
+        .whereType<String>()
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
+  Future<Results> search(
+    PriceCheck check,
+    String league,
+    List<Criterion> filters, {
+    Corruption? corruption,
+    Identification identification = Identification.any,
+    bool exactBase = false,
+  }) async {
+    if (check.ninjaOnly) return const Results(0, []);
+    final revision = ++_revision;
+    filters = [
+      for (final f in filters)
+        if (f.enabled && f.visibleFor(identification)) f.selectedCopy(),
+    ];
+    final item = check.item;
+    final ru = !item.english;
+    final host = ru ? 'ru.pathofexile.com' : 'www.pathofexile.com';
+    var base = item.baseType;
+    if (base == null && (exactBase || tradeCategory(item) == null)) {
+      final title = ' ${keyOf(item.title)} ';
+      final matches =
+          (await _entries(host, 'items'))
+              .map((r) => r['type'])
+              .whereType<String>()
+              .where((s) => s.isNotEmpty && title.contains(' ${keyOf(s)} '))
+              .toSet()
+              .toList()
+            ..sort((a, b) => b.length.compareTo(a.length));
+      if (matches.isEmpty ||
+          matches.where((s) => s.length == matches.first.length).length != 1) {
+        throw const MarketError(
+          'Не удалось однозначно определить базу',
+          null,
+          'Cannot identify the item base',
+        );
+      }
+      base = matches.first;
+    }
+    final url = Uri.https(host, '$_api/search/poe2/$league');
+    final aliases = _aliases.putIfAbsent(
+      host,
+      () =>
+          StatAliases(File('${cache.root.path}/aliases-$host.json'), cache.now),
+    );
+    await aliases.ready;
+    final stats = filters.any((f) => f.line != null)
+        ? StatIndex(await _entries(host, 'stats'), aliases: aliases)
+        : null;
+    Json query() => buildQuery(
+      item,
+      base ?? item.title,
+      filters,
+      stats,
+      corruption: corruption,
+      identification: identification,
+      exactBase: exactBase,
+      uniqueName: check.uniqueFilter,
+    );
+    Json body;
+    try {
+      body = query();
+    } on UnknownStat catch (error) {
+      if (base == null ||
+          identification == Identification.unidentified ||
+          (error.filter.id != 'implicit' && item.rarity != Rarity.unique)) {
+        rethrow;
+      }
+      final reference = buildQuery(
+        item,
+        base,
+        const [],
+        null,
+        exactBase: true,
+        identification: Identification.identified,
+        corruption: Corruption.any,
+        uniqueName: check.uniqueFilter,
+      );
+      await _learnBase(url, league, reference, aliases);
+      if (revision != _revision) {
+        throw const MarketError(
+          'Поиск заменён новым запросом',
+          null,
+          'Superseded by another search',
+        );
+      }
+      body = query();
+    }
+    final key = '$url ${jsonEncode(body)}';
+    final now = cache.now();
+    _recent.removeWhere((_, entry) => !now.isBefore(entry.expires));
+    if (_recent[key] case final entry?) {
+      return entry.result;
+    }
+    if (_pending[key] case final future?) {
+      return future;
+    }
+    final task = _request(url, body, league);
+    _pending[key] = task;
+    try {
+      final result = await task;
+      await _remember(result, aliases);
+      _recent[key] = (
+        expires: cache.now().add(const Duration(seconds: 45)),
+        result: result,
+      );
+      return result;
+    } finally {
+      _pending.remove(key);
+    }
+  }
+
+  Future<Results> _request(
+    Uri url,
+    Json body,
+    String league, {
+    int limit = 20,
+  }) async {
+    final ticket = ++_scheduled;
+    if (_lastPost case final last?) {
+      final delay = last
+          .add(const Duration(seconds: 2))
+          .difference(cache.now());
+      if (!delay.isNegative) await Future<void>.delayed(delay);
+    }
+    if (ticket != _scheduled) {
+      throw const MarketError(
+        'Поиск заменён новым запросом',
+        null,
+        'Superseded by another search',
+      );
+    }
+    _lastPost = cache.now();
+    final reply = object((await cache.send(url, body: body)).data);
+    final data = reply['result'];
+    final id = reply['id'];
+    final total = number(reply['total'])?.toInt();
+    if (data == null || total == null) {
+      throw const MarketError(
+        'Не удалось прочитать ответ Trade',
+        null,
+        'Invalid Trade response',
+      );
+    }
+    final link = id is String && id.isNotEmpty
+        ? Uri(
+            scheme: 'https',
+            host: 'pathofexile2.com',
+            pathSegments: [
+              if (url.host.startsWith('ru.')) 'ru',
+              'trade',
+              'search',
+              'poe2',
+              league,
+              id,
+            ],
+          )
+        : null;
+    if (id is! String || data is! List) {
+      throw const MarketError(
+        'Не удалось получить ID поиска',
+        null,
+        'Missing search ID',
+      );
+    }
+    final ids = data
+        .take(limit == 20 ? 100 : limit)
+        .whereType<String>()
+        .where((s) => RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(s))
+        .toSet()
+        .toList();
+    Future<List<Listing>> fetchBatch(List<String> chunk) async {
+      final fetch = Uri.https(url.host, '$_api/fetch/${chunk.join(',')}', {
+        'query': id,
+        'realm': 'poe2',
+      });
+
+      final fetched = object((await cache.send(fetch)).data);
+      if (fetched['result'] is! List) {
+        throw const MarketError(
+          'Trade не вернул карточки лотов',
+          null,
+          'Invalid Trade response',
+        );
+      }
+      final batch = rows(fetched['result']);
+      final byId = {
+        for (final r in batch)
+          if (r['id'] is String) r['id']: r,
+      };
+      final ordered = byId.isEmpty ? batch : chunk.map((k) => byId[k]).nonNulls;
+      return (ordered
+          .take(chunk.length)
+          .map((r) => Listing.parse(r))
+          .nonNulls
+          .toList());
+    }
+
+    final lots = <Listing>[];
+    var offset = 0;
+    while (offset < ids.length && offset < limit && ticket == _scheduled) {
+      final chunk = ids.skip(offset).take(10).toList();
+      try {
+        lots.addAll(await fetchBatch(chunk));
+        offset += chunk.length;
+      } on Exception {
+        if (lots.isEmpty) rethrow;
+        break;
+      }
+    }
+    return Results(
+      total,
+      lots,
+      link: link,
+      more: limit == 20 && offset < ids.length
+          ? LotPages(ids.skip(offset).toList(), fetchBatch)
+          : null,
+      statIds: rows(object(body['query'])['stats'])
+          .where(
+            (g) =>
+                g['type'] == 'and' ||
+                (g['type'] == 'count' && object(g['value'])['max'] == null),
+          )
+          .expand((g) => rows(g['filters']))
+          .map((r) => r['id'])
+          .whereType<String>()
+          .toSet(),
+    );
+  }
+}

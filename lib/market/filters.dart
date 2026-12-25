@@ -1,0 +1,748 @@
+import '../parser/item.dart';
+import '../parser/lexicon.dart';
+import '../parser/stat_pattern.dart';
+import '../parser/stat_patterns.g.dart';
+import '../parser/modifier_parser.dart';
+import 'market_http.dart';
+import 'stat_aliases.dart';
+import 'ninja.dart';
+import 'categories.dart';
+import 'roll_scale.dart';
+import 'quality.dart';
+
+part 'pseudo.dart';
+
+enum Identification { any, identified, unidentified }
+
+enum Corruption {
+  clean,
+  corrupted,
+  any;
+
+  static Corruption of(PoeItem item) =>
+      item.flags.contains(ItemFlag.corrupted) ? corrupted : clean;
+}
+
+enum FilterSection { base, pseudo, other, affixes, desecrated }
+
+/// State belongs to one item view. Numeric edits activate the row.
+class Criterion {
+  Criterion(
+    this.label,
+    this.id, {
+    this.value,
+    this.at20,
+    this.unique = false,
+    this.group = 'equipment_filters',
+    this.line,
+    this.mod,
+    this.property,
+  }) : min = value == null ? '' : amount(value);
+  final String label, group;
+  final bool unique;
+  // Trade skill filters all require a level in the clipboard.
+  bool get informational => id == 'skill' && value == null;
+  int copies = 1;
+  bool get legacy => line != null && isLegacy(line!.text);
+  static final _legacyPattern = RegExp(
+    r'^(?:Наследие [-–—] |Legacy of )',
+    caseSensitive: false,
+  );
+  static bool isLegacy(String text) => _legacyPattern.hasMatch(text);
+  static final _effectPattern = RegExp(
+    r'дубликат Наследий|per duplicate Mage.s Legacy',
+    caseSensitive: false,
+  );
+  bool get legacyEffect => line != null && _effectPattern.hasMatch(line!.text);
+  bool get pseudo => group == 'pseudo';
+  late RollScale? scale = RollScale.forValue(
+    value,
+    unique: unique,
+    line: line,
+    field: id,
+  );
+  int sliderRevision = 0;
+  final _alternatives = <Criterion>{};
+  bool _enabled = false;
+  bool get enabled => _enabled;
+  set enabled(bool value) {
+    _enabled = value && !informational;
+    if (value) {
+      for (final alt in _alternatives) {
+        alt._enabled = false;
+      }
+    }
+  }
+
+  bool get preferPseudo =>
+      pseudo &&
+      _alternatives.any(
+        (f) =>
+            f.section == FilterSection.affixes ||
+            f.section == FilterSection.desecrated,
+      );
+  bool visibleFor(Identification mode) =>
+      mode != Identification.unidentified ||
+      (section == FilterSection.base &&
+          const {'ilvl', 'quality', 'rune_sockets', 'map_tier'}.contains(id));
+  String id;
+  static const _selectable = {
+    ModSource.fractured,
+    ModSource.desecrated,
+    ModSource.crafted,
+  };
+  static const _enhancements = {
+    ModSource.rune,
+    ModSource.enchant,
+    ModSource.sanctum,
+  };
+  late final List<ModSource> sourceChoices = [
+    if (mod case final m?)
+      for (final source in {
+        ...m.sources,
+        if (m.kind == AffixKind.implicit) ModSource.implicit,
+      })
+        if (_selectable.contains(source) ||
+            m.lines.every(
+              (l) =>
+                  pairedSources[source.name]?.contains(statKey(l.template)) ==
+                  true,
+            ))
+          source,
+  ];
+  bool get canSwitchFracture => sourceChoices.contains(ModSource.fractured);
+  bool get canSwitchDesecration => sourceChoices.contains(ModSource.desecrated);
+
+  void setDesecrated(bool exact) => setSource(ModSource.desecrated, exact);
+  void setFractured(bool exact) => setSource(ModSource.fractured, exact);
+
+  // Trade accepts one source per stat. All lines of a hybrid share the choice.
+  void setSource(ModSource source, bool exact) {
+    if (!sourceChoices.contains(source)) return;
+    for (final part in parts) {
+      part.id = exact ? source.name : 'explicit';
+    }
+    enabled = true;
+  }
+
+  FilterSection get section => pseudo
+      ? FilterSection.pseudo
+      : switch (id) {
+          _ when canSwitchDesecration => FilterSection.desecrated,
+          'skill' || 'implicit' || 'rune' || 'enchant' => FilterSection.other,
+          _
+              when mod?.kind == AffixKind.implicit ||
+                  mod?.sources.any(_enhancements.contains) == true =>
+            FilterSection.other,
+          _ => line == null ? FilterSection.base : FilterSection.affixes,
+        };
+  final num? value;
+  final num? at20;
+  final StatLine? line;
+  final Modifier? mod;
+  final ItemProperty? property;
+  // A clipboard header identifies one affix, including hybrid modifiers.
+  final additional = <Criterion>[];
+  Iterable<Criterion> get parts => [this, ...additional];
+  String min, max = '';
+
+  Criterion selectedCopy() =>
+      Criterion(
+          label,
+          id,
+          value: value,
+          unique: unique,
+          group: group,
+          line: line,
+          mod: mod,
+          property: property,
+        )
+        ..copies = copies
+        ..additional.addAll(additional.map((c) => c.selectedCopy()))
+        ..enabled = true
+        ..min = min
+        ..max = max;
+
+  Json get range {
+    final result = <String, dynamic>{};
+    for (final entry in {'min': min, 'max': max}.entries) {
+      if (entry.value.trim().isEmpty) continue;
+      final n = num.tryParse(entry.value.replaceAll(',', '.'));
+      if (n == null || !n.isFinite) {
+        throw MarketError(
+          'Проверь число в «$label»',
+          null,
+          'Invalid number in $label',
+        );
+      }
+      if (id == 'ilvl' && (n < 1 || n > 100 || n % 1 != 0)) {
+        throw const MarketError(
+          'Уровень предмета от 1 до 100',
+          null,
+          'Item level must be an integer from 1 to 100',
+        );
+      }
+      result[entry.key] = n;
+    }
+    if (result.length == 2 && result['min'] > result['max']) {
+      throw MarketError(
+        'Минимум больше максимума в «$label»',
+        null,
+        'Minimum exceeds maximum for $label',
+      );
+    }
+    return result;
+  }
+
+  static final _recovery = RegExp(
+    r'^(?:recovers? |восстанавливает |восстановление ).*(?:life|mana|здоровья|маны).*(?:sec|сек)',
+    caseSensitive: false,
+  );
+  static bool isRecovery(String text) => _recovery.hasMatch(text);
+  static List<Criterion> from(PoeItem item) {
+    final result = <Criterion>[];
+    final unique = item.rarity == Rarity.unique;
+    final quality = QualityPreview(item);
+    final aps = item.value(Field.attacksPerSecond);
+    if (aps != null && item.damage.isNotEmpty) {
+      num dps(Iterable<Damage> lines) =>
+          (lines.fold<num>(0, (sum, d) => sum + d.min + d.max) * aps * 50)
+              .round() /
+          100;
+      final physical = item.damage.where((d) => d.type == DamageType.physical);
+      final phys = dps(physical);
+      num? projected(Iterable<Damage> lines) =>
+          quality.available && phys > 0 ? dps(lines.map(quality.at20)) : null;
+      final ele = dps(
+        item.damage.where(
+          (d) => d.type != DamageType.physical && d.type != DamageType.chaos,
+        ),
+      );
+      final total = dps(item.damage);
+      if (total > phys && total > ele) {
+        result.add(
+          Criterion(
+            'Общий DPS',
+            'dps',
+            value: total,
+            at20: projected(item.damage),
+            unique: unique,
+          ),
+        );
+      }
+      if (phys > 0) {
+        result.add(
+          Criterion(
+            'Физический DPS',
+            'pdps',
+            value: phys,
+            at20: projected(physical),
+            unique: unique,
+          ),
+        );
+      }
+      if (ele > 0) {
+        result.add(
+          Criterion('Стихийный DPS', 'edps', value: ele, unique: unique),
+        );
+      }
+    }
+    const ids = {
+      Field.attacksPerSecond: 'aps',
+      Field.criticalChance: 'crit',
+      Field.armour: 'ar',
+      Field.evasion: 'ev',
+      Field.energyShield: 'es',
+      Field.ward: 'ward',
+      Field.spirit: 'spirit',
+      Field.waystoneTier: 'map_tier',
+      Field.quality: 'quality',
+      Field.itemLevel: 'ilvl',
+      Field.sockets: 'rune_sockets',
+    };
+    for (final p in item.properties) {
+      if (p.field == Field.skill) {
+        final line = parseModifier(null, [
+          '${p.label}: ${p.text}',
+        ]).lines.single;
+        result.add(
+          Criterion(
+            line.text,
+            'skill',
+            property: p,
+            unique: unique,
+            line: line,
+            group: 'stats',
+            value: line.rolls.singleOrNull?.value,
+          ),
+        );
+        continue;
+      }
+      final id = ids[p.field];
+      if (id == null) continue;
+      final v = p.field == Field.sockets
+          ? item.sockets.length
+          : p.values.firstOrNull;
+      if (v != null) {
+        result.add(
+          Criterion(
+            p.label,
+            id,
+            value: v,
+            at20: quality.defence(p.field, v),
+            property: p,
+            unique: unique,
+            group: switch (p.field) {
+              Field.itemLevel || Field.quality => 'type_filters',
+              Field.waystoneTier => 'map_filters',
+              _ => 'equipment_filters',
+            },
+          ),
+        );
+      }
+    }
+    final mods = [
+      ...item.modifiers,
+      if ((item.rarity == Rarity.rare || item.rarity == Rarity.magic) &&
+          !item.modifiers.any((m) => m.header != null))
+        for (final text in item.otherLines)
+          if (rollPattern.hasMatch(text) && !isRecovery(text))
+            parseModifier(null, [text]),
+    ];
+    final legacies = <String, Criterion>{};
+    for (final mod in mods) {
+      final source = switch (mod.sources) {
+        final s when s.any(_enhancements.contains) =>
+          s.firstWhere(_enhancements.contains).name,
+        final s when s.any(_selectable.contains) => 'explicit',
+        _ => mod.kind == AffixKind.implicit ? 'implicit' : 'explicit',
+      };
+      Criterion? first;
+      for (final rawLine in mod.lines) {
+        final line = _filterLine(rawLine);
+        final rolls = line.rolls;
+        final label = line.text.replaceAllMapped(rollPattern, (m) => m[1]!);
+        final single = rolls.length == 1 ? rolls.first.value : null;
+        final pair =
+            rolls.length == 2 &&
+            RegExp(
+              r'\bto\b| до |[0-9]–[0-9]',
+              caseSensitive: false,
+            ).hasMatch(label);
+        final value = pair ? (rolls[0].value + rolls[1].value) / 2 : single;
+        final part = Criterion(
+          label,
+          source,
+          unique: unique,
+          value: value,
+          line: line,
+          mod: mod,
+          group: 'stats',
+        );
+        // Keep intrinsic stats on named uniques in their original domain.
+        if (!unique && part.sourceChoices.isNotEmpty) part.id = 'explicit';
+        if (unique && part.legacy && mod.lines.length == 1) {
+          final key = _normal(label);
+          final existing = legacies[key];
+          if (existing != null) {
+            existing.copies++;
+            continue;
+          }
+          legacies[key] = part;
+        }
+        if (first == null) {
+          result.add(part);
+          first = part;
+        } else {
+          first.additional.add(part);
+        }
+      }
+    }
+    result.addAll(_pseudoFilters(result, item));
+    return result;
+  }
+}
+
+// Keep literal numbers (e.g. "per 10 Strength") out of input fields.
+// The original parser record always retains every slot, including constants.
+StatLine _filterLine(StatLine line) {
+  if (line.rolls.isEmpty) return line;
+  final mask = statPatterns[statKey(line.template)];
+  if (mask == null || !mask.contains('0') || mask.length != line.rolls.length) {
+    return line;
+  }
+  final rolls = <Roll>[];
+  var i = 0;
+  final template = line.text.replaceAllMapped(rollPattern, (m) {
+    final position = i++;
+    if (mask[position] == '0') return m[1]!;
+    rolls.add(line.rolls[position]);
+    return m[1]!.startsWith('+') ? '+#' : '#';
+  });
+  return StatLine(
+    raw: line.raw,
+    text: line.text,
+    template: template,
+    rolls: rolls,
+    unscalable: line.unscalable,
+  );
+}
+
+String _normal(String text) => keyOf(text)
+    .replaceFirst('наследие — ', 'наследие - ')
+    .replaceFirst('наследие – ', 'наследие - ')
+    .replaceFirst(
+      RegExp(r'(?:ячейк[иуа]|ячеек) для оберегов'),
+      'ячейку для оберегов',
+    )
+    .replaceFirst('has # charm slots', 'has # charm slot')
+    .replaceFirst(RegExp(r'^-#'), '#')
+    .replaceAll(RegExp(r'\+?(?:#|\d+(?:[.,]\d+)?)'), '#')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+class UnknownStat extends MarketError {
+  UnknownStat(this.filter)
+    : super(
+        'Нет точного фильтра Trade для «${filter.label}»',
+        null,
+        'No exact Trade filter for “${filter.label}”.',
+      );
+  final Criterion filter;
+}
+
+class StatIndex {
+  final StatAliases? aliases;
+  final _active = <String>{};
+  final _equivalentLabels = <String, String>{};
+  // Both Trade IDs have identical flat Spirit labels in RU and EN. Use
+  // a count group within the selected source, keeping the same roll bounds.
+  static const _flatSpirit = {'stat_3981240776', 'stat_2704225257'};
+
+  // Only verbatim equivalent, same-domain Trade entries may form an OR.
+  // Never do this for approximate, local/global or learned matches.
+  List<String> _equivalent(Criterion f) {
+    final ids = (_byTemplate[_normal(f.line!.template)] ?? const <String>{})
+        .where((id) => id.startsWith('${f.id}.'))
+        .toList();
+    if (ids.length < 2 ||
+        ids.any(
+          (id) =>
+              !_equivalentLabels.containsKey(id) ||
+              _local.contains(id) ||
+              _localFields.containsKey(id.split('.').last),
+        )) {
+      return const [];
+    }
+    return ids.map((id) => _equivalentLabels[id]).toSet().length == 1
+        ? ids
+        : const [];
+  }
+
+  Set<String> _direct(String key, String domain) =>
+      (_byTemplate[key] ?? const <String>{})
+          .where((id) => id.startsWith('$domain.'))
+          .toSet();
+
+  Set<String> _ids(String key, String domain) {
+    final direct = _direct(key, domain);
+    if (direct.isNotEmpty || aliases == null) return direct;
+    return aliases!
+        .lookup(key)
+        .where((id) => id.startsWith('$domain.') && _active.contains(id))
+        .toSet();
+  }
+
+  final _byTemplate = <String, Set<String>>{};
+  final _local = <String>{};
+  static const legacyPrefix = 'explicit.stat_264262054|';
+  static const legacyEffectId = 'explicit.stat_3874491706';
+  final _legacyIds = <String>{};
+  // Trade can list two stat IDs with the same label, even within one domain.
+  static const _localFields = {
+    'stat_53045048': Field.evasion,
+    'stat_124859000': Field.evasion,
+    'stat_3484657501': Field.armour,
+    'stat_1062208444': Field.armour,
+    'stat_4052037485': Field.energyShield,
+    'stat_210067635': Field.attacksPerSecond,
+    'stat_691932474': Field.attacksPerSecond,
+    'stat_2375316951': Field.criticalChance,
+  };
+  StatIndex(List<Json> entries, {this.aliases}) {
+    for (final row in entries) {
+      final id = row['id'], text = row['text'];
+      if (id is! String || text is! String || row['option'] != null) continue;
+      _active.add(id);
+      if (text.contains('\n') || _flatSpirit.contains(id.split('.').last)) {
+        _equivalentLabels[id] = text;
+      }
+      if (id.startsWith(legacyPrefix)) _legacyIds.add(id);
+      if (tradeLocalSuffix.hasMatch(text)) _local.add(id);
+      final key = _normal(text.replaceFirst(tradeLocalSuffix, ''));
+      (_byTemplate[key] ??= {}).add(id);
+      for (final alias in expandedDescriptions[id] ?? const <String>[]) {
+        (_byTemplate[_normal(alias)] ??= {}).add(id);
+      }
+    }
+  }
+
+  // If Trade indexes the complete description as one stat, preserve its one
+  // editable range. Never reinterpret a hybrid with independent numeric rolls.
+  Iterable<Criterion> _partsFor(Criterion filter) {
+    if (filter.additional.isEmpty || filter.line == null) return filter.parts;
+    final parts = filter.parts.toList();
+    final numeric = parts.where((part) => part.value != null).toList();
+    if (numeric.length > 1 ||
+        parts.any((p) => p.line == null || p.id != filter.id)) {
+      return parts;
+    }
+    final template = parts.map((p) => p.line!.template).join(' ');
+    if (_ids(_normal(template), filter.id).isEmpty) return parts;
+    final source = numeric.singleOrNull ?? filter;
+    final line = StatLine(
+      raw: parts.map((p) => p.line!.raw).join('\n'),
+      text: parts.map((p) => p.line!.text).join(' '),
+      template: template,
+      rolls: source.line!.rolls,
+      unscalable: source.line!.unscalable,
+    );
+    return [
+      Criterion(
+          parts.map((p) => p.label).join(' '),
+          filter.id,
+          line: line,
+          mod: filter.mod,
+          group: filter.group,
+          value: source.value,
+          unique: filter.unique,
+        )
+        ..min = source.min
+        ..max = source.max,
+    ];
+  }
+
+  // The trade dictionary may only expose the positive form of a signed stat.
+  String? _inverse(Criterion filter) {
+    final key = _normal(filter.line!.template);
+    if (_direct(key, filter.id).isNotEmpty) {
+      return null;
+    }
+    final inverse = key
+        .replaceFirst('#% reduced ', '#% increased ')
+        .replaceFirst('#% уменьшение ', '#% увеличение ');
+    if (inverse == key) return null;
+    // A card can display "reduced" for a negative "increased" roll.
+    // Learned wording must not change the direction of the query bounds.
+    if (_direct(inverse, filter.id).isNotEmpty) return inverse;
+    return _ids(key, filter.id).isNotEmpty ? null : inverse;
+  }
+
+  Json bounds(Criterion filter) {
+    final r = filter.range;
+    if (_inverse(filter) == null) return r;
+    return {
+      if (r['min'] != null) 'max': -r['min'],
+      if (r['max'] != null) 'min': -r['max'],
+    };
+  }
+
+  String resolve(Criterion filter, {PoeItem? item}) {
+    final key = _inverse(filter) ?? _normal(filter.line!.template);
+    var options = _ids(key, filter.id).toList();
+    // Some area modifiers use different wording in the explicit group.
+    // Match the shared stat ID, keeping local and global effects distinct.
+    if (filter.id == 'explicit' && filter.sourceChoices.isNotEmpty) {
+      final paired = {
+        for (final source in filter.sourceChoices)
+          for (final id in _direct(key, source.name))
+            'explicit${id.substring(source.name.length)}',
+      }.intersection(_active);
+      if (paired.isNotEmpty) options = paired.toList();
+    }
+    if (item != null && options.length > 1) {
+      final local = options.where((id) {
+        final field = _localFields[id.split('.').last];
+        return field != null && item.value(field) != null;
+      }).toList();
+      if (local.length == 1) return local.single;
+      if (local.isEmpty) {
+        options = options
+            .where(
+              (id) =>
+                  !_local.contains(id) &&
+                  !_localFields.containsKey(id.split('.').last),
+            )
+            .toList();
+      }
+    }
+    if (options.isEmpty) throw UnknownStat(filter);
+    if (options.length != 1) {
+      throw MarketError(
+        'У «${filter.label}» несколько вариантов в Trade. Уточнить не удалось.',
+        null,
+        'Ambiguous Trade filter “${filter.label}”.',
+      );
+    }
+    return options.single;
+  }
+}
+
+Json buildQuery(
+  PoeItem item,
+  String base,
+  List<Criterion> filters,
+  StatIndex? index, {
+  Corruption? corruption,
+  Identification identification = Identification.any,
+  bool exactBase = false,
+  String? uniqueName,
+}) {
+  final groups = <String, Json>{};
+  final stats = <String, List<Json>>{};
+  final equivalents = <String, List<String>>{};
+  final category = exactBase || item.rarity == Rarity.unique
+      ? null
+      : tradeCategory(item);
+  void add(String group, String id, Json value) {
+    final target = groups.putIfAbsent(group, () => {});
+    if (target.containsKey(id)) {
+      throw const MarketError(
+        'Выбраны два одинаковых фильтра',
+        null,
+        'Duplicate filters selected',
+      );
+    }
+    target[id] = value;
+  }
+
+  if (const {
+    Rarity.rare,
+    Rarity.unique,
+    Rarity.magic,
+    Rarity.normal,
+  }.contains(item.rarity)) {
+    add('type_filters', 'rarity', {'option': item.rarity.name});
+    if (identification != Identification.any) {
+      add('misc_filters', 'identified', {
+        'option': (identification == Identification.identified).toString(),
+      });
+    }
+    final status = corruption ?? Corruption.of(item);
+    if (status != Corruption.any) {
+      add('misc_filters', 'corrupted', {
+        'option': (status == Corruption.corrupted).toString(),
+      });
+    }
+  }
+  if (category != null) add('type_filters', 'category', {'option': category});
+  for (final f
+      in filters
+          .where((f) => f.enabled && f.visibleFor(identification))
+          .expand((f) => index?._partsFor(f) ?? f.parts)) {
+    final values = f.line == null ? f.range : index!.bounds(f);
+    if (f.pseudo) {
+      (stats[f.id] ??= []).add(values);
+    } else if (f.line == null) {
+      if (values.isEmpty) {
+        throw MarketError(
+          'Задай диапазон для «${f.label}»',
+          null,
+          'Enter a range for ${f.label}',
+        );
+      }
+      add(
+        f.group,
+        f.id == 'rune_sockets' ? 'total_augment_sockets' : f.id,
+        values,
+      );
+    } else {
+      final options = index!._equivalent(f);
+      final id = options.isEmpty ? index.resolve(f, item: item) : options.first;
+      if (options.isNotEmpty) equivalents[id] = options;
+      (stats[id] ??= []).add(values);
+    }
+  }
+  // Repeated flags are boolean in Trade. Count distinct variants, so e.g.
+  // 3+1 and 2+2 both have two duplicates. A partial selection stays open.
+  final selected = stats.keys
+      .where((id) => index?._legacyIds.contains(id) == true)
+      .length;
+  final variants = item.modifiers
+      .expand((m) => m.lines)
+      .where((l) => Criterion.isLegacy(l.text))
+      .map((l) => _normal(l.text))
+      .toList();
+  final exactLegacies =
+      selected > 0 &&
+      selected < 4 &&
+      variants.length == 4 &&
+      variants.toSet().length == selected;
+  if (exactLegacies && index!._legacyIds.length < 14) {
+    throw const MarketError(
+      'Неполный список Наследий Trade',
+      null,
+      'Incomplete Trade legacy list',
+    );
+  }
+  final name = item.title != base ? item.title : uniqueName;
+  if (item.rarity == Rarity.unique && name == null) {
+    throw const MarketError(
+      'Выбери уникальный предмет',
+      null,
+      'Choose a unique item',
+    );
+  }
+  return {
+    'query': {
+      'status': {'option': 'securable'},
+      if (category == null) 'type': base,
+      if (item.rarity == Rarity.unique && name != null) 'name': name,
+      'stats': [
+        {
+          'type': 'and',
+          'filters': [
+            for (final e in stats.entries)
+              if (!equivalents.containsKey(e.key))
+                _combinedStat(e.key, e.value),
+          ],
+        },
+        for (final e in equivalents.entries)
+          {
+            'type': 'count',
+            'value': {'min': 1},
+            'filters': [
+              for (final id in e.value) _combinedStat(id, stats[e.key]!),
+            ],
+          },
+        if (exactLegacies)
+          {
+            'type': 'count',
+            'value': {'min': selected, 'max': selected},
+            'filters': [
+              for (final id in index!._legacyIds) {'id': id},
+            ],
+          },
+      ],
+      'filters': {
+        for (final e in groups.entries) e.key: {'filters': e.value},
+      },
+    },
+    'sort': {'price': 'asc'},
+  };
+}
+
+// Trade indexes the sum of equal stat IDs. An open end on a component
+// leaves the corresponding end of the sum open.
+Json _combinedStat(String id, List<Json> components) {
+  final bounds = <String, num>{};
+  for (final side in ['min', 'max']) {
+    if (components.every((c) => c.containsKey(side))) {
+      bounds[side] = components.fold<num>(
+        0,
+        (sum, c) => sum + (c[side] as num),
+      );
+    }
+  }
+  return {'id': id, if (bounds.isNotEmpty) 'value': bounds};
+}

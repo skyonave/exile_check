@@ -1,0 +1,9 @@
+Item Class: Life Flasks
+Rarity: Magic
+Seething Ultimate Life Flask
+--------
+Item Level: 80
+--------
+{ Prefix Modifier "Seething" (Tier: 1) }
+50% reduced Amount Recovered
+Instant Recovery

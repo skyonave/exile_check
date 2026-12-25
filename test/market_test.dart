@@ -1,0 +1,1025 @@
+import 'package:exile_check/catalog/trade_assets.dart';
+import 'dart:io';
+import 'package:exile_check/catalog/item_catalog.dart';
+import 'package:exile_check/market/filters.dart';
+import 'package:exile_check/market/market_http.dart';
+import 'package:exile_check/market/ninja.dart';
+import 'package:exile_check/market/price_check.dart';
+import 'package:exile_check/market/trade.dart';
+import 'package:exile_check/parser/item.dart';
+import 'package:exile_check/parser/item_parser.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final catalog = ItemCatalog.fromJson(
+    File('assets/catalog.json').readAsStringSync(),
+  );
+  PriceCheck parse(String text) {
+    final item = const ItemParser().tryParse(text)!;
+    return PriceCheck(item, catalog.lookup(item));
+  }
+
+  PriceCheck fixture(String name) =>
+      parse(File('test/fixtures/$name.ru.txt').readAsStringSync());
+  PriceCheck cur(String name) => parse(
+    'Item Class: Stackable Currency\nRarity: Currency\n$name Orb\n--------\nStack Size: 4/10',
+  );
+  late Directory dir;
+  late DateTime time;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('market-test-');
+    time = DateTime.utc(2026, 12, 24);
+  });
+  tearDown(() => dir.deleteSync(recursive: true));
+  MarketCache cache(Send send) =>
+      MarketCache(send, directory: dir, clock: () => time);
+  const currency = {
+    'core': {
+      'primary': 'divine',
+      'rates': {'exalted': 292},
+    },
+    'items': [
+      {'name': 'Exalted Orb', 'id': 'exalted'},
+      {'name': 'Divine Orb', 'id': 'divine'},
+    ],
+    'lines': [
+      {'id': 'exalted', 'primaryValue': 0.003425},
+    ],
+  };
+  test(
+    'one overview shared across items, parallel checks, restart, exact 4h TTL, 304 and stale fallback',
+    () async {
+      int calls = 0;
+      Future<Reply> fetch(Uri uri, {Json? body, String? etag}) async {
+        calls++;
+        expect(uri.host, 'poe.ninja');
+        expect(uri.queryParameters['type'], 'Currency');
+        if (calls == 1) return const Reply(currency, etag: 'v1');
+        expect(etag, 'v1');
+        if (calls == 2) return const Reply(null, etag: 'v1', notModified: true);
+        throw const SocketException('offline');
+      }
+
+      final service = Ninja(cache(fetch));
+      Future<Quote?> quote(Ninja n, String name) =>
+          n.quote(cur(name), 'League', () async => '$name Orb');
+      final quotes = await Future.wait([
+        quote(service, 'Divine'),
+        quote(service, 'Exalted'),
+      ]);
+      expect(quotes.first!.label, '292 ex');
+      expect(quotes.last!.currency, 'divine');
+      expect(calls, 1);
+      time = time.add(const Duration(hours: 3, minutes: 59, seconds: 59));
+      final restart = Ninja(cache(fetch));
+      expect((await quote(restart, 'Divine'))!.stale, isFalse);
+      expect(calls, 1);
+      time = time.add(const Duration(seconds: 1));
+      expect((await quote(restart, 'Divine'))!.updated, time);
+      expect(calls, 2);
+      time = time.add(const Duration(hours: 5));
+      expect(calls, 2);
+      expect((await quote(restart, 'Divine'))!.stale, isTrue);
+      expect((await quote(Ninja(cache(fetch)), 'Divine'))!.stale, isTrue);
+      expect(calls, 3);
+    },
+  );
+  test(
+    'leagues are separate and only the exact unique and corruption match',
+    () async {
+      int calls = 0;
+      final n = Ninja(
+        cache((uri, {body, etag}) async {
+          calls++;
+          expect(uri.queryParameters['type'], 'UniqueArmours');
+          return const Reply({
+            'core': {'primary': 'divine'},
+            'lines': [
+              {
+                'name': 'Jarngreipr',
+                'baseType': 'Ringmail Gauntlets',
+                'primaryValue': 120,
+              },
+              {
+                'name': 'Jarngreipr',
+                'baseType': 'Ringmail Gauntlets',
+                'primaryValue': 2,
+                'corrupted': true,
+                'listingCount': 28,
+              },
+            ],
+          });
+        }),
+      );
+      for (final league in ['Standard', 'Temp', 'Temp']) {
+        final q = await n.quote(
+          fixture('gloves'),
+          league,
+          () async => 'Jarngreipr',
+        );
+        expect(q!.label, '2 div');
+        expect(q.count, 28);
+      }
+      expect(calls, 2);
+    },
+  );
+  test(
+    'rare item never gets a generic price and a missed fetch has a cooldown',
+    () async {
+      int calls = 0;
+      final n = Ninja(
+        cache((uri, {body, etag}) async {
+          if (++calls == 1) throw const SocketException('offline');
+          return const Reply(currency);
+        }),
+      );
+      Future<Quote?> check() =>
+          n.quote(fixture('body'), 'League', () async => fail('translation'));
+      await expectLater(check(), throwsA(isA<SocketException>()));
+      await expectLater(check(), throwsA(isA<SocketException>()));
+      expect(calls, 1);
+      time = time.add(const Duration(minutes: 3));
+      expect((await check())!.rateOnly, isTrue);
+    },
+  );
+  test(
+    'only selected stat and property sent, min/max and no clipboard text; fetch, dedup and link',
+    () async {
+      final check = fixture('body');
+      final filters = Criterion.from(check.item);
+      filters.firstWhere((f) => f.id == 'ev').enabled = true;
+      filters.firstWhere((f) => f.label.contains('здоровья'))
+        ..enabled = true
+        ..min = '42,5'
+        ..max = '60';
+      int calls = 0;
+      final t = Trade(
+        cache((url, {body, etag}) async {
+          calls++;
+          expect(url.host, 'ru.pathofexile.com');
+          if (url.path.endsWith('stats')) {
+            return const Reply({
+              'result': [
+                {
+                  'entries': [
+                    {
+                      'id': 'implicit.stat_10',
+                      'text': '+# к максимуму здоровья',
+                    },
+                    {
+                      'id': 'explicit.stat_20',
+                      'text': '# к максимуму здоровья',
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (body != null) {
+            expect(url.pathSegments.last, 'League Name');
+            final query = body['query'];
+            expect(query['type'], isNull);
+            expect(
+              query['filters']['type_filters']['filters']['category']['option'],
+              'armour.chest',
+            );
+            expect(query.containsKey('name'), isFalse);
+            expect(query['stats'].single['filters'], [
+              {
+                'id': 'explicit.stat_20',
+                'value': {'min': 42.5, 'max': 60},
+              },
+            ]);
+            expect(query['filters']['equipment_filters']['filters'], {
+              'ev': {'min': 257},
+            });
+            expect(body.toString(), isNot(contains('Демоническое отражение')));
+            return Reply({
+              'id': 'abc',
+              'total': 49,
+              'result': List.generate(11, (i) => 'id$i'),
+            });
+          }
+          if (url.pathSegments.last == 'id10') {
+            return const Reply({'result': []});
+          }
+          expect(url.pathSegments.last.split(',').length, 10);
+          expect(url.queryParameters['query'], 'abc');
+          return const Reply({
+            'result': [
+              null,
+              {
+                'item': {
+                  'name': 'Чужой',
+                  'ilvl': 42,
+                  'explicitMods': ['+48 к силе'],
+                },
+                'listing': {
+                  'account': {'name': 'abc#1234'},
+                  'price': {'currency': 'exalted', 'amount': 2},
+                },
+              },
+            ],
+          });
+        }),
+      );
+      final result = await t.search(check, 'League Name', filters);
+      await t.search(check, 'League Name', filters);
+      expect(calls, 4);
+      expect(result.total, 49);
+      expect(result.link?.pathSegments, [
+        'ru',
+        'trade',
+        'search',
+        'poe2',
+        'League Name',
+        'abc',
+      ]);
+      expect(result.lots.single.details, contains('+48 к силе'));
+      expect(result.lots.single.seller, 'abc#1234');
+    },
+  );
+  test('PoE 2 lot descriptions keep real rolls, tiers and legacy strings', () {
+    const lot = Listing(1, 'exalted', 'seller', null, {
+      'ilvl': 48,
+      'corrupted': true,
+      'properties': [
+        {
+          'name': '[Evasion|Уклонение]',
+          'values': [
+            ['240', 1],
+          ],
+        },
+      ],
+      'explicitMods': [
+        '+90 к максимуму здоровья',
+        {
+          'description': '+27 к [Evasion|уклонению]',
+          'mods': [
+            {
+              'tier': 'P4',
+              'magnitudes': [
+                {'min': '27', 'max': '38'},
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(lot.details, [
+      'Уровень предмета 48',
+      'Уклонение 240',
+      '+90 к максимуму здоровья',
+      '+27 к уклонению  ·  P4 27–38',
+      'Осквернено',
+    ]);
+  });
+  test(
+    'local weapon and defence stats are distinguished from global modifiers',
+    () {
+      final trap = fixture('trap').item, armour = fixture('body').item;
+      final index = StatIndex([
+        {'id': 'explicit.stat_53045048', 'text': '# к уклонению (На предмете)'},
+        {'id': 'explicit.stat_2144192055', 'text': '# к уклонению'},
+        for (final id in ['587431675', '2375316951'])
+          {
+            'id': 'explicit.stat_$id',
+            'text': '#% повышение шанса критического удара',
+          },
+      ]);
+      final crit = Criterion.from(
+        trap,
+      ).firstWhere((f) => f.label.contains('повышение шанса'));
+      final ev = Criterion.from(
+        armour,
+      ).firstWhere((f) => f.label.contains('к уклонению'));
+      expect(index.resolve(crit, item: trap), 'explicit.stat_2375316951');
+      expect(index.resolve(ev, item: armour), 'explicit.stat_53045048');
+      expect(index.resolve(ev, item: trap), 'explicit.stat_2144192055');
+    },
+  );
+
+  test(
+    'EN and RU instant flasks use one prefix with both trade conditions and inverted bounds',
+    () {
+      for (final lang in ['en', 'ru']) {
+        final c = parse(
+          File('test/fixtures/flask.$lang.txt').readAsStringSync(),
+        );
+        final en = lang == 'en';
+        expect(c.item.english, en);
+        final f = Criterion.from(c.item).singleWhere((r) => r.mod != null)
+          ..enabled = true;
+        final index = StatIndex([
+          {
+            'id': 'explicit.stat_700317374',
+            'text': en
+                ? '#% increased Amount Recovered'
+                : '#% увеличение объёма восстановления',
+          },
+          {
+            'id': 'explicit.stat_1526933524',
+            'text': en ? 'Instant Recovery' : 'Мгновенное восстановление',
+          },
+        ]);
+        final result = buildQuery(c.item, 'Base', [f.selectedCopy()], index);
+        expect(result['query']['stats'].single['filters'], [
+          {
+            'id': 'explicit.stat_700317374',
+            'value': {'max': -50},
+          },
+          {'id': 'explicit.stat_1526933524'},
+        ]);
+      }
+    },
+  );
+  test('trade comparison uses displayed values with current quality', () {
+    const lot = Listing(1, 'chaos', 'Seller', null, {
+      'extended': {'ev': 293, 'dps': 165.38},
+      'properties': [
+        {
+          'name': '[Evasion|Уклонение]',
+          'values': [
+            ['244', 1],
+          ],
+        },
+        {
+          'name': 'Physical Damage',
+          'values': [
+            ['40-101', 1],
+          ],
+        },
+        {
+          'name': 'Lightning Damage',
+          'values': [
+            ['5-14', 6],
+          ],
+        },
+        {
+          'name': 'Attacks per Second',
+          'values': [
+            ['1.75', 0],
+          ],
+        },
+      ],
+    });
+    expect(lot.indexedValue('ev'), 293);
+    expect(lot.displayed['ev'], 244);
+    expect(lot.displayed['dps'], 140);
+    expect(lot.displayed['pdps'], 123.38);
+    expect(lot.displayed['edps'], 16.63);
+  });
+  test('large currency stacks in both locales', () {
+    for (final stack in ['1 234/5 000', '1,234/5,000']) {
+      final c = parse(
+        'Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: $stack',
+      );
+      expect(c.item.properties.single.values, [1234, 5000]);
+    }
+  });
+  test(
+    'English quality prefix is display-only for three-socket normal armour',
+    () async {
+      final check = parse(File('test/fixtures/coat.en.txt').readAsStringSync());
+      expect(check.item.title, 'Exceptional Hardleather Coat');
+      expect(check.item.baseType, 'Hardleather Coat');
+      expect(check.item.sockets, ['S', 'S', 'S']);
+      expect(check.item.itemLevel, 80);
+      expect(check.item.quality, 15);
+      final sockets = Criterion.from(
+        check.item,
+      ).singleWhere((f) => f.id == 'rune_sockets')..enabled = true;
+      var calls = 0;
+      final trade = Trade(
+        cache((uri, {body, etag}) async {
+          calls++;
+          expect(uri.host, 'www.pathofexile.com');
+          expect(body!['query']['type'], 'Hardleather Coat');
+          expect(body['query']['filters']['equipment_filters']['filters'], {
+            'total_augment_sockets': {'min': 3},
+          });
+          return const Reply({'id': 'test', 'total': 0, 'result': []});
+        }),
+      );
+      await trade.search(check, 'Standard', [sockets], exactBase: true);
+      expect(calls, 1);
+      final plain = parse(
+        'Item Class: Misc\nRarity: Normal\nExceptional Verisium\n--------\nItem Level: 1',
+      );
+      expect(plain.item.baseType, 'Exceptional Verisium');
+    },
+  );
+  test(
+    'Spirit matches either identical Trade ID with the selected bounds and source',
+    () {
+      for (final (raw, template) in [
+        (
+          'Класс предмета: Амулеты\nРедкость: Редкий\nЛёд\nАмулет\n--------\n{ Префикс "Духа" }\n+51 к духу',
+          '# к духу',
+        ),
+        (
+          'Item Class: Amulets\nRarity: Rare\nEye\nGold Amulet\n--------\n{ Prefix Modifier "Pure" }\n+51 to Spirit',
+          '# to Spirit',
+        ),
+      ]) {
+        final item = parse(raw).item;
+        final f = Criterion.from(item).singleWhere((f) => f.id == 'explicit')
+          ..enabled = true
+          ..max = '60';
+        final index = StatIndex([
+          for (final source in ['explicit', 'fractured', 'rune', 'implicit'])
+            for (final id in [3981240776, 2704225257])
+              {'id': '$source.stat_$id', 'text': template},
+        ]);
+        final groups =
+            buildQuery(item, item.baseType!, [f], index)['query']['stats']
+                as List;
+        expect(groups.last, {
+          'type': 'count',
+          'value': {'min': 1},
+          'filters': [
+            for (final id in [3981240776, 2704225257])
+              {
+                'id': 'explicit.stat_$id',
+                'value': {'min': 51, 'max': 60},
+              },
+          ],
+        });
+      }
+    },
+  );
+  test('invalid or ambiguous selection cannot issue a broad search', () {
+    final c = fixture('body');
+    final f = Criterion.from(c.item).firstWhere((f) => f.line != null)
+      ..enabled = true;
+    final index = StatIndex([
+      for (final id in [1, 2])
+        {'id': 'explicit.stat_$id', 'text': f.line!.template},
+    ]);
+    expect(
+      () => buildQuery(c.item, 'Base', [f], index),
+      throwsA(isA<MarketError>()),
+    );
+    expect(
+      () => buildQuery(c.item, 'Base', [f], StatIndex([])),
+      throwsA(isA<MarketError>()),
+    );
+    f.max = '2';
+    expect(() => f.range, throwsA(isA<MarketError>()));
+  });
+  test(
+    'DPS computed from final displayed damage and hybrid lines share one checkbox',
+    () {
+      final f = Criterion.from(fixture('trap').item);
+      expect(f.firstWhere((x) => x.id == 'pdps').value, 84);
+      expect(f.firstWhere((x) => x.id == 'edps').value, 89.25);
+      expect(f.firstWhere((x) => x.id == 'dps').value, 173.25);
+      final hybrid = f.singleWhere((x) => x.mod?.name == 'Деканский');
+      expect(hybrid.parts.map((x) => x.value), [42, 82]);
+      expect(f.firstWhere((x) => x.id == 'rune_sockets').value, 2);
+    },
+  );
+  test('ordinary currency cannot call Trade', () async {
+    final t = Trade(cache((url, {body, etag}) async => fail('Trade called')));
+    expect((await t.search(cur('Divine'), 'Test', [])).lots, isEmpty);
+  });
+
+  test('same cached rates give chaos and inverse mirror per divine', () async {
+    int calls = 0;
+    final n = Ninja(
+      cache((uri, {body, etag}) async {
+        calls++;
+        return const Reply({
+          'core': {
+            'primary': 'divine',
+            'rates': {'chaos': 23.3, 'exalted': 292},
+          },
+          'lines': [
+            {'id': 'mirror', 'primaryValue': 1953},
+          ],
+        });
+      }),
+    );
+    final rates = await n.rates('Test');
+    expect(rates.perDiv['mirror'], 1 / 1953);
+    expect(rates.perDiv['chaos'], 23.3);
+    expect(
+      rates.convert(Quote(292, 'exalted', time), 'chaos'),
+      closeTo(23.3, .001),
+    );
+    await n.rates('Test');
+    expect(calls, 1);
+  });
+
+  test('fractured hybrids change both IDs, corruption is independent', () {
+    final c = parse(
+      File(
+        'test/fixtures/trap.ru.txt',
+      ).readAsStringSync().replaceFirst('{ Префикс', '{ Расколотое Префикс'),
+    );
+    final f = Criterion.from(c.item).singleWhere((f) => f.canSwitchFracture)
+      ..enabled = true;
+    final index = StatIndex([
+      for (final id in ['fractured', 'explicit'])
+        for (final (i, p) in f.parts.indexed)
+          {'id': '$id.stat_$i', 'text': p.line!.template},
+    ]);
+    for (final option in Corruption.values) {
+      for (final fractured in [true, false]) {
+        f.setFractured(fractured);
+        final copy = f.selectedCopy();
+        f.setFractured(!fractured);
+        final q = buildQuery(
+          c.item,
+          'Base',
+          [copy],
+          index,
+          corruption: option,
+        )['query'];
+        expect(rows(q['stats'][0]['filters']).map((r) => r['id']), [
+          for (var i = 0; i < 2; i++)
+            '${fractured ? 'fractured' : 'explicit'}.stat_$i',
+        ]);
+        expect(
+          q['filters']['misc_filters']?['filters']['corrupted']['option'],
+          option == Corruption.any
+              ? null
+              : (option == Corruption.corrupted).toString(),
+        );
+      }
+    }
+  });
+
+  test('Trade may include fractured properties inside explicitMods', () {
+    final lot = Listing(1, 'exalted', 'Test', null, {
+      'explicitMods': [
+        {
+          'hash': 'stat.fractured.stat_3299347043',
+          'description': '+65 to maximum Life',
+        },
+      ],
+    });
+    expect(lot.modifiers.single.source, 'fractured');
+    expect(lot.modifiers.single.id, 'fractured.stat_3299347043');
+  });
+  test(
+    'exchange items bypass Trade including essences',
+    () async {
+      final trade = Trade(
+        cache((url, {body, etag}) async => fail('Unexpected Trade request')),
+      );
+      final result = await trade.search(
+        PriceCheck(
+          parse(
+            'Item Class: Stackable Currency\nRarity: Currency\nLesser Essence of the Body\n--------\nStack Size: 4/10',
+          ).item,
+          null,
+          asset: const TradeAsset(
+            'lesser-essence-of-the-body',
+            'Lesser Essence of the Body',
+            'Малая сущность тела',
+            '',
+            'Essences',
+          ),
+        ),
+        'Test',
+        [],
+      );
+      expect(result.lots, isEmpty);
+    },
+  );
+
+  test(
+    'identified unique can use its name alone and unid keeps the name but hides affixes',
+    () {
+      final unique = fixture('gloves').item;
+      final named = buildQuery(
+        unique,
+        unique.baseType!,
+        [],
+        null,
+        identification: Identification.identified,
+      )['query'];
+      expect(named['name'], 'Ярнгрейпр');
+      expect(named['type'], unique.baseType);
+      expect(
+        named['filters']['misc_filters']['filters']['identified']['option'],
+        'true',
+      );
+      final affix = Criterion.from(unique).firstWhere((f) => f.line != null)
+        ..enabled = true;
+      final hidden = buildQuery(
+        unique,
+        unique.baseType!,
+        [affix],
+        null,
+        identification: Identification.unidentified,
+      )['query'];
+      expect(hidden['name'], 'Ярнгрейпр');
+      expect(hidden['type'], unique.baseType);
+      expect(hidden['stats'].single['filters'], isEmpty);
+      expect(
+        hidden['filters']['misc_filters']['filters']['identified']['option'],
+        'false',
+      );
+      expect(affix.enabled, isTrue);
+    },
+  );
+
+  test('no recovery prose in Trade, including legacy RU and EN flasks', () {
+    for (final text in [
+      'Восстанавливает 552 (augmented) здоровья за 3 сек.',
+      'Recovers 552 (augmented) Life over 3 Seconds',
+    ]) {
+      final raw =
+          'Item Class: Life Flasks\nRarity: Magic\nBubbling Flask\n--------\n$text\n--------\nItem Level: 80';
+      expect(Criterion.from(parse(raw).item).map((f) => f.id), ['ilvl']);
+    }
+  });
+
+  test('two batches of ten preserve order and ignore the 21st price', () async {
+    var fetches = 0;
+    final trade = Trade(
+      cache((url, {body, etag}) async {
+        if (body != null) {
+          return Reply({
+            'id': 'test',
+            'total': 60,
+            'result': List.generate(60, (i) => '$i'),
+          });
+        }
+        final ids = url.pathSegments.last.split(',');
+        expect(ids, List.generate(10, (i) => '${10 * fetches + i}'));
+        fetches++;
+        return Reply({
+          'result': [
+            for (final id in ids.reversed)
+              {
+                'id': id,
+                'item': {'name': 'item$id'},
+                'listing': {
+                  'price': {'currency': 'exalted', 'amount': int.parse(id) + 1},
+                },
+              },
+          ],
+        });
+      }),
+    );
+    final results = await trade.search(fixture('gloves'), 'Standard', []);
+    expect(fetches, 2);
+    expect(results.lots.map((l) => l.price), List.generate(20, (i) => i + 1));
+    expect(results.average(null), (
+      value: 10.5,
+      count: 20,
+      currency: 'exalted',
+    ));
+  });
+
+  test(
+    'converts only comparable lots and never changes the original prices',
+    () {
+      final rates = DivineRates({
+        'divine': 1,
+        'chaos': 20,
+        'exalted': 300,
+      }, time);
+      const results = Results(4, [
+        Listing(1, 'divine', 'a', null, {}),
+        Listing(40, 'chaos', 'b', null, {}),
+        Listing(900, 'exalted', 'c', null, {}),
+        Listing(500, 'unknown', 'd', null, {}),
+      ]);
+      expect(results.average(rates), (value: 2, count: 3, currency: 'divine'));
+      expect(results.average(rates, 'exalted'), (
+        value: 600,
+        count: 3,
+        currency: 'exalted',
+      ));
+      expect(results.average(rates, 'chaos'), (
+        value: 40,
+        count: 3,
+        currency: 'chaos',
+      ));
+      expect(results.lots.first.price, 1);
+      expect(results.lots.last.converted(rates, 'chaos'), isNull);
+    },
+  );
+  test(
+    'unknown affix blocks the whole query instead of silently dropping selected stats',
+    () async {
+      var posts = 0;
+      final trade = Trade(
+        cache((url, {body, etag}) async {
+          if (body == null) {
+            return const Reply({
+              'result': [
+                {
+                  'entries': [
+                    {'id': 'explicit.life', 'text': '# к максимуму здоровья'},
+                  ],
+                },
+              ],
+            });
+          }
+          posts++;
+          expect(
+            body['query']['stats'].single['filters'].single['id'],
+            'explicit.life',
+          );
+          return const Reply({'id': 'abc', 'total': 0, 'result': []});
+        }),
+      );
+      final item = fixture('body');
+      final fs = Criterion.from(
+        item.item,
+      ).where((f) => f.id == 'explicit').toList();
+      for (final f in fs) {
+        f.enabled = true;
+      }
+      await expectLater(
+        trade.search(item, 'Standard', fs),
+        throwsA(isA<MarketError>()),
+      );
+      expect(posts, 0);
+      await trade.search(item, 'Standard', [fs.first]);
+      await expectLater(
+        trade.search(item, 'Standard', fs.skip(1).toList()),
+        throwsA(isA<MarketError>()),
+      );
+      expect(posts, 1);
+    },
+  );
+  test(
+    'Ritual Dagger and Bloodletting Dagger share a numeric implicit despite a short Trade label',
+    () {
+      final ru = fixture('ritual_dagger').item;
+      final en = parse("""Item Class: Daggers
+Rarity: Rare
+Spirit Etcher
+Bloodletting Dagger
+--------
+{ Implicit Modifier }
+Ambushing Hits with this Weapon inflict Corrupted Blood on
+Hit equal to 23(21-37)% of Damage dealt""").item;
+      const id = 'implicit.stat_435806025';
+      for (final item in [
+        ru,
+        en,
+        parse(ru.raw.replaceFirst(RegExp(r'кровь\r?\nпри'), 'кровь при')).item,
+      ]) {
+        final stat = Criterion.from(item).singleWhere((f) => f.id == 'implicit')
+          ..enabled = true;
+        final index = StatIndex([
+          {
+            'id': id,
+            'text': item.english
+                ? 'Ambushing Hits with this Weapon are Corrupting'
+                : 'Удары этим оружием из засады оскверняют',
+          },
+        ]);
+        expect(stat.parts, hasLength(1));
+        expect(stat.value, 23);
+        expect(stat.min, '23');
+        stat.min = '25';
+        stat.max = '36';
+        final query = buildQuery(item, item.baseType!, [
+          stat.selectedCopy(),
+        ], index)['query'];
+        expect(query['stats'].single['filters'], [
+          {
+            'id': id,
+            'value': {'min': 25, 'max': 36},
+          },
+        ]);
+        expect(
+          query['filters']['type_filters']['filters']['category']['option'],
+          'weapon.dagger',
+        );
+        expect(() => StatIndex([]).resolve(stat), throwsA(isA<MarketError>()));
+      }
+      final craft = Criterion.from(
+        ru,
+      ).singleWhere((f) => f.sourceChoices.contains(ModSource.crafted));
+      final skillIndex = StatIndex([
+        for (final domain in ['explicit', 'crafted'])
+          {
+            'id': '$domain.stat_3035140377',
+            'text': '# к уровню всех умений атак',
+          },
+      ]);
+      expect(skillIndex.resolve(craft), 'explicit.stat_3035140377');
+      craft.setSource(ModSource.crafted, true);
+      expect(
+        skillIndex.resolve(craft.selectedCopy()),
+        'crafted.stat_3035140377',
+      );
+      craft.setSource(ModSource.crafted, false);
+      expect(
+        skillIndex.resolve(craft.selectedCopy()),
+        'explicit.stat_3035140377',
+      );
+    },
+  );
+
+  test(
+    'one crafted toggle updates the full hybrid without losing edited bounds',
+    () {
+      final item = parse('''Item Class: Gloves
+Rarity: Rare
+Test
+Iron Gauntlets
+--------
+{ Crafted Prefix Modifier "Sample" (Tier: 1) }
++45 to maximum Life
++12 to maximum Mana''').item;
+      final f = Criterion.from(
+        item,
+      ).singleWhere((f) => f.sourceChoices.contains(ModSource.crafted));
+      f.min = '39';
+      f.additional.single.max = '20';
+      final index = StatIndex([
+        for (final domain in ['explicit', 'crafted']) ...[
+          {'id': '$domain.life', 'text': '# to maximum Life'},
+          {'id': '$domain.mana', 'text': '# to maximum Mana'},
+        ],
+      ]);
+      for (final exact in [true, false]) {
+        f.setSource(ModSource.crafted, exact);
+        expect(f.enabled, isTrue);
+        final domain = exact ? 'crafted' : 'explicit';
+        final query = buildQuery(item, item.baseType!, [
+          f.selectedCopy(),
+        ], index)['query'];
+        expect(query['stats'].single['filters'], [
+          {
+            'id': '$domain.life',
+            'value': {'min': 39},
+          },
+          {
+            'id': '$domain.mana',
+            'value': {'min': 12, 'max': 20},
+          },
+        ]);
+      }
+    },
+  );
+
+  test(
+    'a single dictionary entry spanning lines keeps the range of its numeric part',
+    () {
+      final item = parse("""Item Class: Gloves
+Rarity: Unique
+Test
+Gloves
+--------
+{ Unique Modifier }
+An effect
+Grants 12(10-15)% increased Speed""").item;
+      final stat = Criterion.from(item).single..enabled = true;
+      stat.additional.single.min = '11';
+      final index = StatIndex([
+        {'id': 'explicit.test', 'text': 'An effect\nGrants #% increased Speed'},
+      ]);
+      final query = buildQuery(item, item.baseType!, [
+        stat.selectedCopy(),
+      ], index)['query'];
+      expect(query['stats'].single['filters'], [
+        {
+          'id': 'explicit.test',
+          'value': {'min': 11},
+        },
+      ]);
+    },
+  );
+
+  test(
+    'Mageblood counts distinct legacy IDs, retaining the per-duplicate roll and both implicits',
+    () {
+      final item = fixture('mageblood').item;
+      final index = StatIndex([
+        for (var i = 1; i <= 14; i++)
+          {
+            'id': 'explicit.stat_264262054|$i',
+            'text': switch (i) {
+              5 => 'Наследие - Золото',
+              8 => 'Наследие - Ртуть',
+              _ => 'Наследие - вариант $i',
+            },
+          },
+        {
+          'id': 'implicit.stat_1416292992',
+          'text': 'Имеет # ячейку для оберегов',
+        },
+        {
+          'id': 'implicit.stat_462041840',
+          'text': '#% восстановления от флакона применяется мгновенно',
+        },
+        {
+          'id': 'explicit.stat_3874491706',
+          'text':
+              '#% усиление эффекта всех Наследий волшебника за каждый имеющийся у вас дубликат Наследий волшебника',
+        },
+      ]);
+      final filters = Criterion.from(item);
+      final types = filters.where((f) => f.legacy);
+      expect(types.map((f) => f.copies), [3, 1]);
+      expect(types.first.line!.raw, contains('(...)'));
+      for (final f in filters) {
+        f.enabled = f.line != null;
+      }
+      List groups() =>
+          buildQuery(item, item.baseType!, filters, index)['query']['stats']
+              as List;
+      final stats = groups();
+      expect(stats[0]['filters'], [
+        {
+          'id': 'implicit.stat_462041840',
+          'value': {'min': 20},
+        },
+        {
+          'id': 'implicit.stat_1416292992',
+          'value': {'min': 2},
+        },
+        {'id': 'explicit.stat_264262054|5'},
+        {'id': 'explicit.stat_264262054|8'},
+        {
+          'id': 'explicit.stat_3874491706',
+          'value': {'min': 48},
+        },
+      ]);
+      expect(stats[1]['type'], 'count');
+      expect(stats[1]['value'], {'min': 2, 'max': 2});
+      expect(stats[1]['filters'], hasLength(14));
+      types.last.enabled = false;
+      expect(groups(), hasLength(1));
+    },
+  );
+  test(
+    'English Legacy clipboard omits tooltip markers, recognises plural charm slots',
+    () {
+      final item = parse("""Item Class: Belts
+Rarity: Unique
+Mageblood
+Utility Belt
+--------
+{ Implicit Modifier }
+Has 2(1-2) Charm Slots
+--------
+{ Unique Modifier }
+Legacy of Quicksilver(...) — Unscalable Value""").item;
+      final index = StatIndex([
+        {'id': 'explicit.stat_264262054|8', 'text': 'Legacy of Quicksilver'},
+        {'id': 'implicit.stat_1416292992', 'text': 'Has # Charm Slot'},
+      ]);
+      final filters = Criterion.from(item);
+      expect(filters.last.legacy, isTrue);
+      expect(index.resolve(filters.last), 'explicit.stat_264262054|8');
+      expect(index.resolve(filters.first), 'implicit.stat_1416292992');
+    },
+  );
+  test('Ancient Infuser uses Currency and can match on its id alone', () async {
+    final assets = TradeAssets.fromJson(
+      File('assets/artwork/trade.json').readAsStringSync(),
+    );
+    final asset = assets.named('Древний нагнетатель')!;
+    final item = PriceCheck(cur('Divine').item, null, asset: asset);
+    final ninja = Ninja(
+      cache((url, {body, etag}) async {
+        expect(url.queryParameters['type'], 'Currency');
+        return const Reply({
+          'core': {
+            'primary': 'divine',
+            'rates': {'exalted': 300},
+          },
+          'lines': [
+            {'id': 'ancient-infuser', 'primaryValue': .1},
+          ],
+        });
+      }),
+    );
+    expect((await ninja.quote(item, 'Test', () async => asset.en))!.value, 30);
+  });
+
+  test('RU/EN exchange catalog names including colons survive parsing', () {
+    final assets = TradeAssets.fromJson(
+      File('assets/artwork/trade.json').readAsStringSync(),
+    );
+    for (final asset in assets.all) {
+      for (final name in [asset.ru, asset.en]) {
+        final raw =
+            'Item Class: Stackable Currency\nRarity: Currency\n$name\n--------\nStack Size: 1/10';
+        final parsed = const ItemParser().tryParse(raw);
+        expect(parsed, isNotNull, reason: name);
+        expect(assets.forItem(parsed!)?.id, asset.id, reason: name);
+      }
+    }
+    expect(
+      assets.byId('hayoxis-soul-core-of-heatproofing')?.ninjaGroup,
+      'SoulCores',
+    );
+    final gem = parse(
+      'Item Class: Uncut Gems\nRarity: Currency\nUncut Support Gem\n--------\nLevel: 1',
+    ).item;
+    expect(assets.forItem(gem)?.id, 'uncut-support-gem-1');
+  });
+}

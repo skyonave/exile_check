@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "bases": [
+    {
+      "id": "Metadata/Items/Armours/BodyArmours/FourBodyDex5",
+      "classes": ["Body Armours", "Нательные доспехи"],
+      "names": ["Rhoahide Coat", "Доспех из шкур роа"],
+      "page": "Rhoahide_Coat",
+      "icon": "Armours/BodyArmours/Basetypes/BodyDex05"
+    },
+    {
+      "id": "Metadata/Items/Weapons/TwoHandWeapons/Traps/FourTrap8",
+      "classes": ["Traps", "Ловушки"],
+      "names": ["Conduit Trap", "Проводящая ловушка"],
+      "page": "Conduit_Trap",
+      "icon": "Weapons/TwoHandWeapons/Traps/Trap08"
+    },
+    {
+      "id": "Metadata/Items/Weapons/OneHandWeapons/Daggers/FourDagger3",
+      "classes": ["Daggers", "Кинжалы"],
+      "names": ["Simple Dagger", "Простой кинжал"],
+      "page": "Simple_Dagger",
+      "icon": "Weapons/OneHandWeapons/Daggers/Basetypes/Dagger03"
+    },
+    {
+      "id": "Metadata/Items/Armours/Gloves/FourGlovesStrDex1",
+      "classes": ["Gloves", "Перчатки"],
+      "names": ["Ringmail Gauntlets", "Кольчужные перчатки"],
+      "page": "Ringmail_Gauntlets",
+      "icon": "Armours/Gloves/Basetypes/GlovesStrDex01",
+      "uniques": [
+        {"names": ["Jarngreipr", "Ярнгрейпр"], "page": "Jarngreipr", "icon": "Armours/Gloves/Uniques/Jarngreipr", "ninja": "UniqueArmours"}
+      ]
+    },
+    {
+      "id": "Metadata/Items/Currency/CurrencyAddModToRare",
+      "classes": ["Stackable Currency", "Currency", "Валюта", "Складываемая валюта"],
+      "names": ["Exalted Orb", "Сфера возвышения"],
+      "page": "Exalted_Orb",
+      "icon": "Currency/CurrencyAddModToRare",
+      "ninja": "Currency"
+    },
+    {
+      "id": "Metadata/Items/Currency/CurrencyModValues",
+      "classes": ["Stackable Currency", "Currency", "Валюта", "Складываемая валюта"],
+      "names": ["Divine Orb", "Божественная сфера"],
+      "page": "Divine_Orb",
+      "icon": "Currency/CurrencyModValues",
+      "ninja": "Currency"
+    }
+  ]
+}

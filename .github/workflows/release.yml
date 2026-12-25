@@ -1,0 +1,95 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+    paths: ['pubspec.yaml']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    outputs:
+      draft: ${{ steps.version.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.8'
+          channel: stable
+          cache: true
+      - name: Validate release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version: (\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?)\+\d+$').Matches.Groups[1].Value
+          if (!$version) { throw 'Expected X.Y.Z+N or X.Y.Z-beta.N+N' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and pubspec version differ' }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and ($env:GITHUB_REF_TYPE -eq 'tag' -or (git log -1 --format=%s) -ceq $version)) {
+            "draft=$version" >> $env:GITHUB_OUTPUT
+          }
+      - run: flutter pub get --enforce-lockfile
+      - run: dart analyze lib test tool
+      - run: flutter test --no-pub
+      - run: flutter build windows --release --no-pub --dart-define=APP_VERSION=$env:APP_VERSION
+      - name: Package portable build and per-user installer
+        shell: pwsh
+        run: |
+          $out = 'build/windows/x64/runner/Release'
+          if (!(Test-Path "$out/data/app.so")) { throw 'Missing Flutter application' }
+          Compress-Archive -Path "$out/*" -DestinationPath build/exile-check-win64.zip
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'Inno Setup unavailable' }
+          }
+          & $compiler "/DAppVersion=$env:APP_VERSION" tool/installer.iss
+          if ($LASTEXITCODE -or !(Test-Path build/exile-check-setup.exe)) { throw 'Installer build failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            build/exile-check-win64.zip
+            build/exile-check-setup.exe
+
+  draft:
+    needs: build
+    if: needs.build.outputs.draft != '' && github.repository == 'skyonave/exile_check'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Prepare unpublished release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.draft }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          opts=(--draft --target "$GITHUB_SHA" --title "Exile Check $tag")
+          if [[ "$VERSION" == *-beta.* ]]; then opts+=(--prerelease); fi
+          if [[ -f ".github/releases/$tag.md" ]]; then
+            opts+=(--notes-file ".github/releases/$tag.md")
+          else
+            opts+=(--generate-notes)
+          fi
+          gh release create "$tag" dist/exile-check-setup.exe dist/exile-check-win64.zip "${opts[@]}"
+          gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '
+            any(.[]; .tag_name == $tag and .draft and
+              ([.assets[] | select(.state == "uploaded" and (.digest | startswith("sha256:"))) | .name] | sort)
+              == ["exile-check-setup.exe", "exile-check-win64.zip"])'

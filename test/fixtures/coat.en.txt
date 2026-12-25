@@ -1,0 +1,15 @@
+Item Class: Body Armours
+Rarity: Normal
+Exceptional Hardleather Coat
+--------
+Quality: +15% (augmented)
+Evasion Rating: 466 (augmented)
+--------
+Requires: Level 58, 92 Dex
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Implicit Modifier — Evasion }
+Gain Deflection Rating equal to 20(15-20)% of Evasion Rating

@@ -1,0 +1,97 @@
+import '../catalog/trade_assets.dart';
+import '../catalog/item_catalog.dart';
+import '../catalog/sections.dart' show itemSection;
+import '../parser/item.dart';
+
+/// Local search intent. Does not send anything to a provider.
+final class PriceCheck {
+  const PriceCheck(this.item, this.match, {this.asset, this.uniqueFilter});
+  final String? uniqueFilter;
+  final TradeAsset? asset;
+
+  final PoeItem item;
+  final CatalogMatch? match;
+
+  String? get searchText => switch (item.rarity) {
+    Rarity.unique when !item.flags.contains(ItemFlag.unidentified) =>
+      match?.uniqueName ?? (item.title == item.baseType ? null : item.title),
+    _ => match?.baseName ?? item.baseType,
+  };
+
+  Uri get database => Uri.https('poe2db.tw', '/ru/${match?.page ?? ''}');
+  static final trade = Uri.https('pathofexile2.com', '/trade');
+  bool get exchange =>
+      item.rarity == Rarity.currency ||
+      (asset != null &&
+          item.rarity != Rarity.unique &&
+          asset!.group != 'Waystones') ||
+      const {
+            'Omen',
+            'Essence',
+            'Map_Fragments',
+            'Liquid_Emotions',
+            'Catalysts',
+            'Augment',
+          }.contains(itemSection(item.itemClass)) &&
+          item.rarity != Rarity.unique;
+
+  bool get ninjaOnly => exchange;
+  String? get category => categoryFor(itemSection(item.itemClass));
+  String? categoryFor(String? section) {
+    if (exchange && asset != null) return asset!.ninjaGroup;
+    if (match?.ninjaCategory case final category?) return category;
+    if (item.rarity == Rarity.unique) {
+      if (match != null && match?.uniqueName == null) return null;
+      return switch (section) {
+        'Body_Armours' ||
+        'Boots' ||
+        'Gloves' ||
+        'Helmets' ||
+        'Shields' ||
+        'Foci' ||
+        'Bucklers' ||
+        'Tower_Shields' ||
+        'Targes' => 'UniqueArmours',
+        'Rings' || 'Belts' || 'Amulets' || 'Quivers' => 'UniqueAccessories',
+        'Charms' => 'UniqueCharms',
+        'Life_Flasks' || 'Mana_Flasks' => 'UniqueFlasks',
+        'Jewels' => 'UniqueJewels',
+        'Tablet' => 'UniqueTablets',
+        'Relics' => 'UniqueSanctumRelics',
+        null => null,
+        _ => 'UniqueWeapons',
+      };
+    }
+    if (!exchange) return null;
+    return switch (section) {
+      'Omen' => 'Ritual',
+      'Essence' => 'Essences',
+      'Map_Fragments' => 'Fragments',
+      'Liquid_Emotions' => 'Delirium',
+      'Catalysts' => 'Breach',
+      'Augment' => switch (item.title.toLowerCase()) {
+        final s when s.contains('soul core') || s.contains('ядро душ') =>
+          'SoulCores',
+        final s when s.contains('idol') || s.contains('идол') => 'Idols',
+        _ => 'Runes',
+      },
+      _ => 'Currency',
+    };
+  }
+
+  Uri? overview(String league, {String? section}) {
+    final category = section == null ? this.category : categoryFor(section);
+    if (category == null ||
+        league.trim().isEmpty ||
+        item.flags.contains(ItemFlag.unidentified)) {
+      return null;
+    }
+    final resource = exchange
+        ? 'exchange/current/overview'
+        : 'stash/current/item/overview';
+    return Uri.https('poe.ninja', '/poe2/api/economy/$resource', {
+      'league': league.trim(),
+      'type': category,
+    });
+  }
+}

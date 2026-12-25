@@ -1,0 +1,35 @@
+Item Class: Traps
+Rarity: Rare
+Thorn Shot
+Conduit Trap
+--------
+Quality: +15% (augmented)
+Physical Damage: 24-72 (augmented)
+Lightning Damage: 9-93 (lightning)
+Critical Hit Chance: 13.20% (augmented)
+Attacks per Second: 1.75
+--------
+Requires: Level 38, 39 Dex, 39 Int
+--------
+Sockets: S S
+--------
+Item Level: 42
+--------
+Adds 2 to 20 Lightning Damage (rune)
+--------
+Grants Skill: Shrapnel Trap
+Grants Skill: Level 11 Conduit
+--------
+{ Prefix Modifier "Dictator's" (Tier: 5) — Damage, Physical, Attack }
+42(35-44)% increased Physical Damage
++82(73-97) to Accuracy Rating
+{ Prefix Modifier "Pulsing" (Tier: 7) — Damage, Elemental, Lightning, Attack }
+Adds 2(1-4) to 59(48-70) Lightning Damage
+{ Desecrated Prefix Modifier "Surging" (Tier: 5) — Damage, Elemental, Fire, Cold, Lightning }
+48(48-71)% increased Elemental Damage with Attacks
+{ Suffix Modifier "of the Student" (Tier: 8) — Attribute }
++7(5-8) to Intelligence
+{ Suffix Modifier "of Shrapnel" (Tier: 4) }
++2 to Level of all Trap Skills
+{ Suffix Modifier "of Ruin" (Tier: 4) — Attack, Critical }
+32(27-36)% increased Critical Hit Chance

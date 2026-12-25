@@ -1,0 +1,188 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
+
+const appVersion = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: '0.1.0-beta.2',
+);
+const _repo = 'skyonave/exile_check';
+const _asset = 'exile-check-setup.exe';
+const _limit = 128 * 1024 * 1024;
+final _version = RegExp(
+  r'^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$',
+);
+
+class Release {
+  const Release._(this.version, this.size, this.digest);
+  final String version, digest;
+  final int size;
+  Uri get uri =>
+      Uri.https('github.com', '/$_repo/releases/download/v$version/$_asset');
+
+  static Release? newer(
+    Map<String, dynamic> json, {
+    String current = appVersion,
+  }) {
+    if (json['draft'] != false || json['prerelease'] != false) return null;
+    final tag = json['tag_name'];
+    if (tag is! String || !tag.startsWith('v')) return null;
+    final version = tag.substring(1);
+    final installedBase = current.replaceFirst(RegExp(r'-beta\.[1-9]\d*$'), '');
+    if (!_version.hasMatch(version) || !_version.hasMatch(installedBase)) {
+      return null;
+    }
+    final next = version.split('.').map(int.parse).toList();
+    final installed = installedBase.split('.').map(int.parse).toList();
+    for (var i = 0; i < 3; i++) {
+      if (next[i] > installed[i]) break;
+      if (next[i] < installed[i]) return null;
+      if (i == 2 && current == installedBase) return null;
+    }
+    final assets = json['assets'];
+    if (assets is! List) throw const FormatException('Missing asset list');
+    final asset = assets
+        .whereType<Map>()
+        .where((a) => a['name'] == _asset)
+        .singleOrNull;
+    final size = asset?['size'];
+    final hash = asset?['digest'];
+    if (asset?['state'] != 'uploaded' ||
+        size is! int ||
+        size <= 0 ||
+        size > _limit ||
+        hash is! String ||
+        !RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(hash)) {
+      throw const FormatException('Invalid release asset');
+    }
+    // Never use a download URL supplied by metadata.
+    return Release._(version, size, hash.substring(7));
+  }
+
+  Future<File> verifyAndSave(Stream<List<int>> data, Directory dir) async {
+    final partial = File('${dir.path}/setup.part');
+    final out = partial.openWrite();
+    try {
+      var received = 0;
+      try {
+        await for (final bytes in data) {
+          received += bytes.length;
+          if (received > size) throw const FormatException('Oversized update');
+          out.add(bytes);
+        }
+      } finally {
+        await out.close();
+      }
+      if (received != size ||
+          (await sha256.bind(partial.openRead()).first).toString() != digest) {
+        throw const FormatException('Update integrity check failed');
+      }
+      return await partial.rename('${dir.path}/$_asset');
+    } finally {
+      if (await partial.exists()) await partial.delete();
+    }
+  }
+}
+
+class ReleaseUpdates {
+  static const interval = Duration(hours: 6);
+  static final latest = Uri.https(
+    'api.github.com',
+    '/repos/$_repo/releases/latest',
+  );
+  static const _deliveryHosts = {
+    'release-assets.githubusercontent.com',
+    'objects.githubusercontent.com',
+  };
+  static bool validRedirect(Uri uri) =>
+      uri.scheme == 'https' &&
+      uri.port == 443 &&
+      uri.userInfo.isEmpty &&
+      _deliveryHosts.contains(uri.host);
+  HttpClient _client() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 8)
+    ..userAgent = 'ExileCheck/$appVersion';
+  Future<Release?> check() async {
+    final client = _client();
+    try {
+      final request = await client.getUrl(latest);
+      request.followRedirects = false;
+      request.headers.set('Accept', 'application/vnd.github+json');
+      final reply = await request.close().timeout(const Duration(seconds: 10));
+      if (reply.statusCode == 404) return null;
+      if (reply.statusCode != 200) {
+        throw HttpException('GitHub ${reply.statusCode}');
+      }
+      final data = StringBuffer();
+      await for (final part
+          in reply
+              .timeout(const Duration(seconds: 10))
+              .transform(utf8.decoder)) {
+        if (data.length + part.length > 1024 * 1024) {
+          throw const FormatException('Metadata too large');
+        }
+        data.write(part);
+      }
+      final json = jsonDecode(data.toString());
+      if (json is! Map<String, dynamic>) {
+        throw const FormatException('Invalid release');
+      }
+      return Release.newer(json);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> install(Release release) async {
+    final client = _client();
+    final temp = await Directory.systemTemp.createTemp('ExileCheck-');
+    var started = false;
+    try {
+      var uri = release.uri;
+      for (var i = 0; i < 4; i++) {
+        final req = await client.getUrl(uri);
+        req.followRedirects = false;
+        final reply = await req.close().timeout(const Duration(seconds: 20));
+        if (reply.isRedirect) {
+          final location = reply.headers.value(HttpHeaders.locationHeader);
+          if (location == null || !validRedirect(uri.resolve(location))) {
+            throw const FormatException('Unexpected redirect');
+          }
+          uri = uri.resolve(location);
+          await reply.listen(null).cancel();
+          continue;
+        }
+        if (reply.statusCode != 200) {
+          throw HttpException('Download ${reply.statusCode}');
+        }
+        final setup = await release.verifyAndSave(
+          reply.timeout(const Duration(seconds: 25)),
+          temp,
+        );
+        // Only reached from the explicit tray action. Inno runs as the current
+        // user and offers to relaunch after a successful installation.
+        await Process.start(
+          setup.path,
+          const <String>[],
+          mode: ProcessStartMode.detached,
+          workingDirectory: temp.path,
+        );
+        started = true;
+        return;
+      }
+      throw const HttpException('Too many redirects');
+    } finally {
+      client.close(force: true);
+      if (!started) {
+        try {
+          final file = File('${temp.path}/$_asset');
+          if (await file.exists()) await file.delete();
+          await temp.delete();
+        } on IOException {
+          /* Best effort. */
+        }
+      }
+    }
+  }
+}
