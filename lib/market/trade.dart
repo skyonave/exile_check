@@ -378,15 +378,18 @@ class Trade {
 
   Future<List<String>> uniqueNames(PoeItem item) async {
     final host = item.english ? 'www.pathofexile.com' : 'ru.pathofexile.com';
+    final base = keyOf(item.baseType ?? item.title);
     final entries = await _entries(host, 'items');
     return entries
         .where(
           (e) =>
-              e['type'] == item.baseType &&
+              e['type'] is String &&
+              keyOf(e['type'] as String) == base &&
               object(e['flags'])['unique'] == true,
         )
         .map((e) => e['name'])
         .whereType<String>()
+        .map((name) => name.trim())
         .where((s) => s.isNotEmpty)
         .toSet()
         .toList()
@@ -467,19 +470,36 @@ class Trade {
     final stats = filters.any((f) => f.line != null)
         ? StatIndex(await _entries(host, 'stats'), aliases: aliases)
         : null;
-    Json query() => buildQuery(
-      item,
-      base ?? item.title,
-      filters,
-      stats,
-      corruption: corruption,
-      identification: identification,
-      exactBase: exactBase,
-      uniqueName: check.uniqueFilter,
-    );
+    Future<Json> query() async {
+      try {
+        return buildQuery(
+          item,
+          base ?? item.title,
+          filters,
+          stats,
+          corruption: corruption,
+          identification: identification,
+          exactBase: exactBase,
+          uniqueName: check.uniqueFilter,
+        );
+      } on AmbiguousPassive catch (error) {
+        // Distinct passives can have one translated name. Resolve labels by
+        // their exact IDs in the other locale only when a choice is needed.
+        final other = ru ? 'www.pathofexile.com' : 'ru.pathofexile.com';
+        final entries = await _entries(other, 'stats');
+        final names = <String, String>{
+          for (final entry in entries)
+            if (entry case {'id': String id, 'text': String text})
+              if (error.options.contains(id) && text.isNotEmpty) id: text,
+        };
+        if (names.values.toSet().length != error.options.length) rethrow;
+        throw AmbiguousPassive(error.filter, error.options, names: names);
+      }
+    }
+
     Json body;
     try {
-      body = query();
+      body = await query();
     } on UnknownStat catch (error) {
       if (base == null ||
           identification == Identification.unidentified ||
@@ -504,7 +524,7 @@ class Trade {
           'Superseded by another search',
         );
       }
-      body = query();
+      body = await query();
     }
     final key = '$url ${jsonEncode(body)}';
     final now = cache.now();

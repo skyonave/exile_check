@@ -13,6 +13,7 @@ Future<void> main(List<String> args) async {
   final paired = <String, Set<String>>{};
   final blocked = <String, Set<String>>{};
   final patterns = <String, Set<String>>{};
+  final labels = <String, Map<String, String>>{};
   void add(String text) {
     (patterns[statKey(text)] ??= {}).add(slotMask(text));
   }
@@ -40,6 +41,13 @@ Future<void> main(List<String> args) async {
         add(text);
         final id = entry['id'] as String;
         final domain = id.split('.').first;
+        // A collision in just one translation may describe different effects.
+        // Keep named passive IDs separate even when their labels coincide.
+        if (entry['option'] == null &&
+            (!id.contains('|') || id.startsWith('explicit.stat_448592698|')) &&
+            !tradeLocalSuffix.hasMatch(text)) {
+          (labels[id] ??= {})[lang] = text;
+        }
         if (const {'implicit', 'rune', 'enchant', 'sanctum'}.contains(domain)) {
           final available =
               entry['option'] == null &&
@@ -69,6 +77,27 @@ const statPatterns = <String, String>{
   for (final key in keys) {
     final mask = patterns[key]!.singleOrNull ?? '?';
     source.writeln("  '$key': '$mask',");
+  }
+  source.writeln('};');
+  source.writeln();
+  final same = <(String, String, String), List<String>>{};
+  for (final entry in labels.entries) {
+    if (entry.value case {'ru': String ru, 'www': String en}) {
+      final domain = entry.key.split('.').first;
+      (same[(domain, ru, en)] ??= []).add(entry.key);
+    }
+  }
+  final groups = same.values.where((g) => g.length > 1).toList();
+  for (final group in groups) {
+    group.sort();
+  }
+  groups.sort((a, b) => a.first.compareTo(b.first));
+  source.writeln('// Same source and identical Trade labels in both locales.');
+  source.writeln('const equivalentStats = <String, String>{');
+  for (final group in groups) {
+    for (final id in group) {
+      source.writeln("  '$id': '${group.first}',");
+    }
   }
   source.writeln('};');
   source.writeln();

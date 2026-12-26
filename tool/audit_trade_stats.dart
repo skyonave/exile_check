@@ -25,6 +25,7 @@ Future<void> main(List<String> args) async {
             ).expand((g) => rows(g['entries'])).toList();
       final index = StatIndex(entries);
       _auditSources(lang, entries);
+      _auditLinks(lang, entries, index);
       var count = 0, passed = 0;
       var wraps = 0, merged = 0;
       for (final entry in entries) {
@@ -102,6 +103,74 @@ Future<void> main(List<String> args) async {
   } finally {
     http.close();
   }
+}
+
+// Exercise linked descriptions through the clipboard parser and final query.
+// For homonyms the UI must be able to select each exact option.
+void _auditLinks(String lang, List<Json> entries, StatIndex index) {
+  final ru = lang == 'ru';
+  final headers = {
+    'explicit': ru ? 'Уникальное свойство' : 'Unique Modifier',
+    'enchant': ru ? 'Улучшение' : 'Enchant Modifier',
+    'implicit': ru ? 'Собственное свойство' : 'Implicit Modifier',
+    'fractured': ru ? 'Расколотое Суффикс' : 'Fractured Suffix Modifier',
+    'crafted': ru ? 'Ремесленное Префикс' : 'Crafted Prefix Modifier',
+    'desecrated': ru ? 'Очернённое Префикс' : 'Desecrated Prefix Modifier',
+    'rune': ru ? 'Руна' : 'Rune',
+    'sanctum': ru ? 'Святилище' : 'Sanctum',
+  };
+  var total = 0, passed = 0, choices = 0;
+  for (final entry in entries) {
+    final id = entry['id'] as String;
+    final source = id.split('.').first;
+    final header = headers[source];
+    if (!id.contains('|') || header == null || entry['option'] != null) {
+      continue;
+    }
+    final text = (entry['text'] as String).replaceFirst(tradeLocalSuffix, '');
+    final sample = text.replaceAll('#', '23(21-37)');
+    final boundary = ru ? ' могут быть' : ' can be';
+    for (final value in [
+      '$sample()',
+      '$sample(...) — ${ru ? "Неизменяемое значение" : "Unscalable Value"}',
+      if (sample.contains(boundary))
+        sample.replaceFirst(boundary, '(…)\n${boundary.trim()}'),
+    ]) {
+      total++;
+      try {
+        final item = const ItemParser().tryParse(
+          'Item Class: Jewels\nRarity: Unique\nSample\nDiamond\n--------\n{ $header }\n$value',
+        )!;
+        final f = Criterion.from(
+          item,
+        ).singleWhere((f) => f.line != null && !f.pseudo)..enabled = true;
+        if (f.id != source) f.setSource(ModSource.values.byName(source), true);
+        Json query() => buildQuery(item, 'Diamond', [f], index);
+        Json body;
+        try {
+          body = query();
+        } on AmbiguousPassive catch (error) {
+          if (!error.options.contains(id)) rethrow;
+          choices++;
+          f.passiveChoice = MapEntry(id, text);
+          body = query();
+        }
+        final stat = rows(body['query']['stats'])
+            .expand((group) => rows(group['filters']))
+            .singleWhere((s) => s['id'] == id);
+        if (f.additional.isNotEmpty ||
+            ('#'.allMatches(text).length == 1 && stat['value']?['min'] != 23) ||
+            (!text.contains('#') && stat['value'] != null)) {
+          throw StateError('changed roll or split');
+        }
+        passed++;
+      } catch (error) {
+        stderr.writeln('$lang $id: $error');
+      }
+    }
+  }
+  stdout.writeln('$lang: $passed/$total linked descriptions, $choices choices');
+  if (total == 0 || passed != total) exitCode = 1;
 }
 
 // Test each source against its own explicit counterpart. Isolating the pair

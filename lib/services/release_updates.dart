@@ -7,11 +7,14 @@ import 'package:crypto/crypto.dart';
 
 const appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.3.0',
+  defaultValue: '0.3.1',
 );
 const _repo = 'skyonave/exile_check';
 const _asset = 'exile-check-win64.zip';
 const _limit = 128 * 1024 * 1024;
+
+enum UpdateStage { download, verify, extract, prepare, restart }
+
 final _version = RegExp(
   r'^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$',
 );
@@ -144,6 +147,7 @@ class ReleaseUpdates {
   Future<void> install(
     Release release, {
     required void Function(double) progress,
+    required void Function(UpdateStage) stage,
     required Future<String?> Function() snapshot,
   }) async {
     final root = File(Platform.resolvedExecutable).parent;
@@ -171,10 +175,15 @@ class ReleaseUpdates {
         final zip = await release.verifyAndSave(
           reply.timeout(const Duration(seconds: 25)),
           temp,
-          progress: progress,
+          progress: (fraction) {
+            progress(fraction);
+            if (fraction == 1) stage(UpdateStage.verify);
+          },
         );
+        stage(UpdateStage.extract);
         await Isolate.run(() => extractUpdate(zip, temp));
         await zip.delete();
+        stage(UpdateStage.prepare);
         await armUpdate(temp, snapshot);
         started = true;
         return;

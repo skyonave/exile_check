@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show exit;
 import 'services/diagnostics.dart';
 import 'services/release_updates.dart';
 import 'services/update_controller.dart';
@@ -78,17 +79,21 @@ final class TrayManager implements TrayListener {
     diagnostics.event('exit-update');
     _timer?.cancel();
     try {
-      await trayManager.destroy();
+      await trayManager.destroy().timeout(const Duration(seconds: 2));
+    } catch (error, stack) {
+      diagnostics.error('update-tray', error, stack);
     } finally {
-      await windowManager.destroy();
+      // The helper has already accepted the hand-off and the session is
+      // flushed. A WM_QUIT alone can leave Flutter holding the old files.
+      diagnostics.event('update-handoff');
+      exit(0);
     }
   }
 
-  static String? _lastStatus;
+  static bool _wasInstalling = false;
   static void _refreshMenu() {
-    final status = updates.installing ? 'installing' : updates.status(_en);
-    if (_lastStatus == status) return;
-    _lastStatus = status;
+    if (_wasInstalling == updates.installing) return;
+    _wasInstalling = updates.installing;
     unawaited(language(_en));
   }
 
@@ -113,13 +118,6 @@ final class TrayManager implements TrayListener {
         MenuItem(
           key: 'open',
           label: en ? 'Open Exile Check' : 'Открыть Exile Check',
-        ),
-        MenuItem(
-          key: 'update',
-          label: updates.installing
-              ? (en ? 'Updating…' : 'Обновление…')
-              : updates.status(en),
-          disabled: updates.busy,
         ),
         MenuItem.separator(),
         MenuItem(
@@ -147,10 +145,6 @@ final class TrayManager implements TrayListener {
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) async {
-    if (menuItem.key == 'update') {
-      await updates.check(install: updates.available != null);
-      return;
-    }
     if (menuItem.key == 'exit' && !updates.installing) {
       diagnostics.event('exit-tray');
       _timer?.cancel();

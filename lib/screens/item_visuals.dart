@@ -118,6 +118,9 @@ class ItemHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final title = item.needsUniqueChoice
+        ? item.baseType ?? item.title
+        : item.title;
     final color = switch (item.rarity) {
       Rarity.unique => const Color(0xffed9759),
       Rarity.rare => const Color(0xfff3dd8d),
@@ -161,7 +164,7 @@ class ItemHeading extends StatelessWidget {
                           ? FileImage(File.fromUri(url))
                           : NetworkImage(url.toString()),
                       fit: BoxFit.contain,
-                      semanticLabel: item.title,
+                      semanticLabel: title,
                       frameBuilder: (_, child, frame, sync) =>
                           frame == null ? fallback : child,
                       errorBuilder: (_, _, _) => fallback,
@@ -175,7 +178,7 @@ class ItemHeading extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                item.title,
+                title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -186,7 +189,7 @@ class ItemHeading extends StatelessWidget {
               ),
               Text(
                 [
-                  if (item.baseType != null && item.baseType != item.title)
+                  if (item.baseType != null && item.baseType != title)
                     item.baseType!
                   else
                     item.itemClass,

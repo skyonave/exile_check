@@ -3,6 +3,7 @@ import 'package:exile_check/screens/desktop.dart';
 import 'package:exile_check/screens/roll_slider.dart';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/screens/ui.dart';
+import 'package:exile_check/services/update_controller.dart';
 import 'package:exile_check/screens/trade_filters.dart';
 import 'dart:async';
 import 'dart:io';
@@ -24,6 +25,7 @@ class FakeMarket implements Market {
   int rateCalls = 0;
   List<String> names = [];
   String? lastUnique;
+  List<Criterion> lastFilters = [];
   @override
   Future<List<String>> uniqueNames(PriceCheck check) async => names;
   Identification? lastIdentification;
@@ -64,6 +66,7 @@ class FakeMarket implements Market {
     bool exactBase = false,
   }) async {
     lastUnique = c.uniqueFilter;
+    lastFilters = filters;
     lastIdentification = identification;
     lastCorruption = corruption;
     lastExact = exactBase;
@@ -116,6 +119,46 @@ PriceCheck sample(String name) => PriceCheck(
 void main() {
   late FakeMarket market;
   setUp(() => market = FakeMarket());
+  testWidgets('update action fits the RU and EN checker headers', (
+    tester,
+  ) async {
+    final updates = UpdateController(() async {});
+    final assets = TradeAssets.fromJson(
+      File('assets/artwork/trade.json').readAsStringSync(),
+    );
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    for (final (width, en) in [(420.0, false), (636.0, true)]) {
+      await tester.binding.setSurfaceSize(Size(width, 800));
+      await tester.pumpWidget(
+        ExileUi(
+          en: en,
+          assets: assets,
+          switchLanguage: () {},
+          child: MaterialApp(
+            home: ItemScreen(
+              updates: updates,
+              market: market,
+              check: sample('currency'),
+              error: null,
+              onClose: () {},
+              onBind: () {},
+              onChat: () {},
+              onPaste: () {},
+              onDrag: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final action = tester.getCenter(find.text(en ? 'Check' : 'Проверить'));
+      expect(action.dy, lessThan(39));
+      expect(
+        action.dx,
+        lessThan(tester.getCenter(find.text(market.league)).dx),
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
   testWidgets(
     'restart restores the item and socket filters without a Trade request',
     (tester) async {
@@ -227,6 +270,36 @@ void main() {
     },
   );
 
+  testWidgets('choosing a passive retries the same search with its exact ID', (
+    tester,
+  ) async {
+    await show(tester, 'megalomaniac');
+    await tester.tap(find.text('Активирует Пронзающий лёд'));
+    await tester.pumpAndSettle();
+    final pending = market.pending = Completer<Results>();
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pump();
+    final chosen = market.lastFilters.singleWhere((f) => f.enabled);
+    final options = {'first': 'First passive', 'second': 'Second passive'};
+    market.pending = null;
+    pending.completeError(
+      AmbiguousPassive(
+        chosen.selectedCopy(),
+        options.keys.toList(),
+        names: options,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(market.requests, hasLength(1));
+    await tester.tap(find.text('Second passive'));
+    await tester.pumpAndSettle();
+    expect(market.requests, hasLength(2));
+    expect(
+      market.lastFilters.singleWhere((f) => f.enabled).passiveChoice?.key,
+      'second',
+    );
+    expect(find.byType(LotTable), findsOneWidget);
+  });
   testWidgets('checkbox, edited bounds, submit and listing hover', (
     tester,
   ) async {
@@ -919,14 +992,20 @@ void main() {
     await tester.pumpAndSettle();
     final submit = find.byKey(const ValueKey('submit'));
     expect(tester.widget<DeskButton>(submit).action, isNull);
-    await tester.tap(find.text('Выбери уникальный предмет'));
-    await tester.pumpAndSettle();
+    expect(find.text('Находчивость'), findsOneWidget);
     await tester.tap(find.text('Волшебная кровь'));
     await tester.pumpAndSettle();
     await tester.tap(submit);
     await tester.pumpAndSettle();
     expect(market.lastUnique, 'Волшебная кровь');
     expect(market.lastIdentification, Identification.unidentified);
+    await tester.tap(find.text('Волшебная кровь').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Находчивость'));
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(market.lastUnique, 'Находчивость');
   });
   testWidgets('unique with one name on its base is selected automatically', (
     tester,

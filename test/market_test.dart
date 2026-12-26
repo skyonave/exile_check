@@ -502,6 +502,76 @@ void main() {
     },
   );
   test(
+    'Megalomaniac passives are separate enchant filters in RU and EN',
+    () async {
+      for (final en in [false, true]) {
+        final check = en
+            ? parse('''Item Class: Jewels
+Rarity: Unique
+Megalomaniac
+Diamond
+--------
+Limited to: 1
+--------
+Item Level: 81
+--------
+{ Enchant Modifier }
+Allocates Flashy Parrying()
+{ Enchant Modifier }
+Allocates Piercing Ice(...)
+--------
+Corrupted''')
+            : fixture('megalomaniac');
+        final names = {
+          '64851': en
+              ? 'Allocates Flashy Parrying'
+              : 'Активирует Эффектное парирование',
+          '9421': en ? 'Allocates Piercing Ice' : 'Активирует Пронзающий лёд',
+        };
+        final filters = Criterion.from(
+          check.item,
+        ).where((f) => f.line != null).toList();
+        expect(filters.map((f) => f.label), names.values);
+        expect(filters.map((f) => f.id), ['enchant', 'enchant']);
+        expect(check.item.itemLevel, 81);
+        expect(check.item.flags, contains(ItemFlag.corrupted));
+        final index = StatIndex([
+          for (final entry in names.entries)
+            for (final source in [
+              'explicit',
+              'crafted',
+              'enchant',
+              'fractured',
+            ])
+              {
+                'id': '$source.stat_2954116742|${entry.key}',
+                'text': entry.value,
+              },
+        ]);
+        for (final selected in [0, 1, 2, 3]) {
+          for (final (i, f) in filters.indexed) {
+            f.enabled = (selected & (1 << i)) != 0;
+          }
+          final q = buildQuery(
+            check.item,
+            check.item.baseType!,
+            filters,
+            index,
+          )['query'];
+          expect(q['name'], en ? 'Megalomaniac' : 'Мания величия');
+          expect(q['type'], en ? 'Diamond' : 'Алмаз');
+          expect(q['filters']['misc_filters']['filters']['corrupted'], {
+            'option': 'true',
+          });
+          expect(q['stats'].single['filters'], [
+            if (selected.isOdd) {'id': 'enchant.stat_2954116742|64851'},
+            if (selected >= 2) {'id': 'enchant.stat_2954116742|9421'},
+          ]);
+        }
+      }
+    },
+  );
+  test(
     'Spirit matches either identical Trade ID with the selected bounds and source',
     () {
       for (final (raw, template) in [
@@ -540,6 +610,138 @@ void main() {
       }
     },
   );
+  test('all attributes keeps both bounds within the selected source', () {
+    for (final (raw, template) in [
+      (
+        'Класс предмета: Амулеты\nРедкость: Редкий\nЛёд\nАмулет\n--------\n{ Расколотое Суффикс }\n+10(8-12) ко всем характеристикам',
+        '# ко всем характеристикам',
+      ),
+      (
+        'Item Class: Amulets\nRarity: Rare\nEye\nGold Amulet\n--------\n{ Fractured Suffix Modifier }\n+10 to all Attributes',
+        '# to all Attributes',
+      ),
+    ]) {
+      final item = parse(raw).item;
+      final f =
+          Criterion.from(item).singleWhere((f) => f.line != null && !f.pseudo)
+            ..enabled = true
+            ..max = '12';
+      final index = StatIndex([
+        for (final domain in ['explicit', 'fractured', 'rune'])
+          for (final id in [1379411836, 2897413282])
+            {'id': '$domain.stat_$id', 'text': template},
+      ]);
+      for (final domain in ['explicit', 'fractured']) {
+        if (domain == 'fractured') f.setFractured(true);
+        final groups =
+            buildQuery(item, item.baseType!, [f], index)['query']['stats']
+                as List;
+        expect(groups.first['filters'], isEmpty);
+        expect(groups.last, {
+          'type': 'count',
+          'value': {'min': 1},
+          'filters': [
+            for (final id in [1379411836, 2897413282])
+              {
+                'id': '$domain.stat_$id',
+                'value': {'min': 10, 'max': 12},
+              },
+          ],
+        });
+      }
+    }
+  });
+  test('inline and wrapped links preserve meaningful parentheses and rolls', () {
+    final item = parse(
+      'Item Class: Jewels\nRarity: Unique\nFrom Nothing\nDiamond\n--------\n{ Unique Modifier }\nPassives in Radius of Giant\'s Blood(…)\ncan be Allocated without being connected to your tree\n{ Unique Modifier }\n+42(35-45) to Armour (Local)',
+    ).item;
+    final stats = Criterion.from(
+      item,
+    ).where((f) => f.line != null && !f.pseudo).toList();
+    expect(stats.first.additional, isEmpty);
+    expect(
+      stats.first.label,
+      "Passives in Radius of Giant's Blood can be Allocated without being connected to your tree",
+    );
+    expect(stats.last.line!.text, '+42(35-45) to Armour (Local)');
+    expect(stats.last.value, 42);
+  });
+  test('passive homonyms require a choice before posting a search', () async {
+    final check = parse(
+      'Класс предмета: Амулеты\nРедкость: Редкий\nЛёд\nАмулет\n--------\n{ Улучшение }\nАктивирует Разрушение()',
+    );
+    final f = Criterion.from(
+      check.item,
+    ).singleWhere((f) => f.line != null && !f.pseudo)..enabled = true;
+    expect(f.id, 'enchant');
+    const options = {
+      'enchant.stat_2954116742|8483': 'Allocates Ruin',
+      'enchant.stat_2954116742|35220': 'Allocates Ruination',
+    };
+    var posts = 0;
+    final trade = Trade(
+      cache((uri, {body, etag}) async {
+        if (body != null) {
+          posts++;
+          expect(body['query']['stats'].single['filters'], [
+            {'id': options.keys.last},
+          ]);
+          return const Reply({'id': 'query', 'total': 0, 'result': []});
+        }
+        expect(uri.path, endsWith('/data/stats'));
+        return Reply({
+          'result': [
+            {
+              'entries': [
+                for (final e in options.entries)
+                  {
+                    'id': e.key,
+                    'text': uri.host.startsWith('ru.')
+                        ? 'Активирует Разрушение'
+                        : e.value,
+                  },
+              ],
+            },
+          ],
+        });
+      }),
+    );
+    await expectLater(
+      trade.search(check, 'League', [f]),
+      throwsA(
+        isA<AmbiguousPassive>().having((e) => e.names, 'translations', options),
+      ),
+    );
+    expect(posts, 0);
+    f.passiveChoice = options.entries.last;
+    await trade.search(check, 'League', [f]);
+    expect(posts, 1);
+    f.enabled = false;
+    expect(f.passiveChoice, isNull);
+  });
+  test('unidentified unique uses the selected name and matching base', () {
+    final item = parse(
+      'Класс предмета: Пояса\nРедкость: Уникальный\nСкрытое имя\nПрактичный ремень\n--------\nНе опознано',
+    ).item;
+    expect(item.needsUniqueChoice, isTrue);
+    expect(
+      () => buildQuery(item, 'Практичный ремень', [], null),
+      throwsA(isA<MarketError>()),
+    );
+    final query = buildQuery(
+      item,
+      'Практичный ремень',
+      [],
+      null,
+      identification: Identification.unidentified,
+      uniqueName: 'Волшебная кровь',
+    )['query'];
+    expect(query['name'], 'Волшебная кровь');
+    expect(query['type'], 'Практичный ремень');
+    expect(query['filters']['misc_filters']['filters']['identified'], {
+      'option': 'false',
+    });
+  });
   test('invalid or ambiguous selection cannot issue a broad search', () {
     final c = fixture('body');
     final f = Criterion.from(c.item).firstWhere((f) => f.line != null)

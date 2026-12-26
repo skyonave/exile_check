@@ -1,3 +1,4 @@
+import '../catalog/sections.dart' show itemSection;
 import '../parser/item.dart';
 import '../parser/lexicon.dart';
 import '../parser/stat_pattern.dart';
@@ -39,6 +40,7 @@ class Criterion {
     this.property,
   }) : min = value == null ? '' : amount(value);
   final String label, group;
+  MapEntry<String, String>? passiveChoice;
   final bool unique;
   // Trade skill filters all require a level in the clipboard.
   bool get informational => id == 'skill' && value == null;
@@ -67,6 +69,11 @@ class Criterion {
   bool get enabled => _enabled;
   set enabled(bool value) {
     _enabled = value && !informational;
+    if (!value) {
+      for (final part in parts) {
+        part.passiveChoice = null;
+      }
+    }
     if (value) {
       for (final alt in _alternatives) {
         alt._enabled = false;
@@ -121,6 +128,7 @@ class Criterion {
     if (!sourceChoices.contains(source)) return;
     for (final part in parts) {
       part.id = exact ? source.name : 'explicit';
+      part.passiveChoice = null;
     }
     enabled = true;
   }
@@ -158,6 +166,7 @@ class Criterion {
           property: property,
         )
         ..copies = copies
+        ..passiveChoice = passiveChoice
         ..additional.addAll(additional.map((c) => c.selectedCopy()))
         ..enabled = true
         ..min = min
@@ -339,8 +348,15 @@ class Criterion {
           mod: mod,
           group: 'stats',
         );
-        // Keep intrinsic stats on named uniques in their original domain.
-        if (!unique && part.sourceChoices.isNotEmpty) part.id = 'explicit';
+        // An allocated passive on a distilled amulet is still an enchant,
+        // even when an explicit stat with the same name exists.
+        final allocation =
+            source == 'enchant' &&
+            (keyOf(label).startsWith('активирует ') ||
+                keyOf(label).startsWith('allocates '));
+        if (!unique && !allocation && part.sourceChoices.isNotEmpty) {
+          part.id = 'explicit';
+        }
         if (unique && part.legacy && mod.lines.length == 1) {
           final key = _normal(label);
           final existing = legacies[key];
@@ -411,13 +427,23 @@ class UnknownStat extends MarketError {
   final Criterion filter;
 }
 
+class AmbiguousPassive extends MarketError {
+  AmbiguousPassive(this.filter, this.options, {this.names = const {}})
+    : super(
+        'У «${filter.label}» несколько вариантов в Trade',
+        null,
+        'Multiple Trade matches for “${filter.label}”',
+      );
+  final Criterion filter;
+  final List<String> options;
+  final Map<String, String> names;
+}
+
 class StatIndex {
   final StatAliases? aliases;
   final _active = <String>{};
   final _equivalentLabels = <String, String>{};
-  // Both Trade IDs have identical flat Spirit labels in RU and EN. Use
-  // a count group within the selected source, keeping the same roll bounds.
-  static const _flatSpirit = {'stat_3981240776', 'stat_2704225257'};
+  static const _jewelKeystone = 'explicit.stat_3831171903|';
 
   // Only verbatim equivalent, same-domain Trade entries may form an OR.
   // Never do this for approximate, local/global or learned matches.
@@ -434,7 +460,11 @@ class StatIndex {
         )) {
       return const [];
     }
-    return ids.map((id) => _equivalentLabels[id]).toSet().length == 1
+    final group = equivalentStats[ids.first];
+    final text = _equivalentLabels[ids.first];
+    return ids.every(
+          (id) => equivalentStats[id] == group && _equivalentLabels[id] == text,
+        )
         ? ids
         : const [];
   }
@@ -474,7 +504,7 @@ class StatIndex {
       final id = row['id'], text = row['text'];
       if (id is! String || text is! String || row['option'] != null) continue;
       _active.add(id);
-      if (text.contains('\n') || _flatSpirit.contains(id.split('.').last)) {
+      if (text.contains('\n') || equivalentStats.containsKey(id)) {
         _equivalentLabels[id] = text;
       }
       if (id.startsWith(legacyPrefix)) _legacyIds.add(id);
@@ -561,6 +591,17 @@ class StatIndex {
       if (paired.isNotEmpty) options = paired.toList();
     }
     if (item != null && options.length > 1) {
+      // Keystone jewels use a parameterised ID. Fixed keystones on other
+      // equipment (e.g. Giant's Blood on gloves) have a standalone ID.
+      if (options.any((id) => id.startsWith(_jewelKeystone))) {
+        final section = itemSection(item.itemClass);
+        if (section != null) {
+          final typed = options.where(
+            (id) => id.startsWith(_jewelKeystone) == (section == 'Jewels'),
+          );
+          if (typed.length == 1) return typed.single;
+        }
+      }
       final local = options.where((id) {
         final field = _localFields[id.split('.').last];
         return field != null && item.value(field) != null;
@@ -577,6 +618,12 @@ class StatIndex {
       }
     }
     if (options.isEmpty) throw UnknownStat(filter);
+    if (options.length > 1 &&
+        options.every((id) => id.startsWith('${filter.id}.stat_2954116742|'))) {
+      final selected = filter.passiveChoice?.key;
+      if (selected != null && options.contains(selected)) return selected;
+      throw AmbiguousPassive(filter, options);
+    }
     if (options.length != 1) {
       throw MarketError(
         'У «${filter.label}» несколько вариантов в Trade. Уточнить не удалось.',
@@ -685,8 +732,8 @@ Json buildQuery(
       'Incomplete Trade legacy list',
     );
   }
-  final name = item.title != base ? item.title : uniqueName;
-  if (item.rarity == Rarity.unique && name == null) {
+  final name = item.needsUniqueChoice ? uniqueName : item.title;
+  if (item.rarity == Rarity.unique && (name == null || name.trim().isEmpty)) {
     throw const MarketError(
       'Выбери уникальный предмет',
       null,

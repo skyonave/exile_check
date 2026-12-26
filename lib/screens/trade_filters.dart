@@ -58,6 +58,8 @@ class _FilterRowState extends State<FilterRow> {
   bool get base => filter.section == FilterSection.base;
   Widget _label(BuildContext context, Criterion part) {
     final text = switch (part.id) {
+      _ when part.passiveChoice != null =>
+        '${part.label} · ${part.passiveChoice!.value}',
       _ when part.legacyEffect => context.tr(
         '${part.value}% эффекта за дубликат',
         '${part.value}% effect per duplicate',

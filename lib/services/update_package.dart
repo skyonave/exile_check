@@ -78,6 +78,16 @@ Future<void> armUpdate(
   Directory stage,
   Future<String?> Function() snapshot,
 ) async {
+  // Finish optional UI work before the helper starts its parent-exit timer.
+  final session = await snapshot().timeout(
+    const Duration(seconds: 2),
+    onTimeout: () => null,
+  );
+  if (session != null) {
+    await File(
+      '${stage.path}/session.json',
+    ).writeAsString(session, flush: true);
+  }
   final helper = await File(
     '${stage.parent.path}/exile_apply.exe',
   ).copy('${stage.path}/apply.exe');
@@ -90,12 +100,6 @@ Future<void> armUpdate(
   final marker = File('${stage.path}/armed');
   for (int n = 0; n < 200; n++) {
     if (await marker.exists()) {
-      final session = await snapshot();
-      if (session != null) {
-        await File(
-          '${stage.path}/session.json',
-        ).writeAsString(session, flush: true);
-      }
       await File(
         '${stage.path}/commit',
       ).writeAsString('${process.pid}', flush: true);

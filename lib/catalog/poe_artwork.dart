@@ -332,20 +332,20 @@ final class PoeArtwork {
   }
 
   Future<Uri?> resolve(PriceCheck check) async {
-    final icon = check.match?.icon;
+    final icon = check.uniqueFilter == null ? check.match?.icon : null;
     if (icon != null) return _iconUrl(icon);
     final item = check.item;
     final section = await sectionFor(check);
     if (section == null) return null;
     final base = _normalize(item.baseType ?? item.title);
-    final title = _normalize(item.title);
+    final title = _normalize(check.uniqueFilter ?? item.title);
     final locale = RegExp('[а-яё]', caseSensitive: false).hasMatch(base)
         ? 'ru'
         : 'us';
     final url = Uri.https('poe2db.tw', '/$locale/$section');
     final identified =
         item.rarity == Rarity.unique &&
-        !item.flags.contains(ItemFlag.unidentified);
+        (check.uniqueFilter != null || !item.needsUniqueChoice);
     Uri? find(_Section rows, {bool allowBase = false}) {
       if (identified) {
         final uniques = rows.where((r) => r.unique == title && r.base == base);
@@ -368,7 +368,7 @@ final class PoeArtwork {
 
     try {
       final rows = await _section(url);
-      final match = find(rows);
+      final match = find(rows, allowBase: check.uniqueFilter != null);
       if (match != null) return match;
 
       // A shipped or cached index can predate an item introduced in a patch.

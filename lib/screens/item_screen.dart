@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'divine_rate.dart';
 import 'desktop.dart';
 import 'overlay_layout.dart';
@@ -13,6 +14,8 @@ import '../market/price_check.dart';
 import '../market/trade.dart';
 import '../parser/item.dart';
 import '../services/browser.dart';
+import '../services/update_controller.dart';
+import 'update_button.dart';
 import 'item_visuals.dart';
 import 'listings.dart';
 import 'trade_filters.dart';
@@ -26,10 +29,12 @@ class ItemScreen extends StatefulWidget {
     super.key,
     required this.check,
     this.layout,
+    this.updates,
     this.resume,
     this.onTradeOpen,
     required this.market,
     this.artwork,
+    this.uniqueArtwork,
     this.refreshFailed = false,
     this.currency = 'exalted',
     this.onCurrency,
@@ -46,6 +51,7 @@ class ItemScreen extends StatefulWidget {
   });
   final PriceCheck? check;
   final OverlayLayout? layout;
+  final UpdateController? updates;
   final Map<String, dynamic>? resume;
   final ValueChanged<bool>? onTradeOpen;
   final bool refreshFailed;
@@ -56,6 +62,7 @@ class ItemScreen extends StatefulWidget {
   final ValueChanged<String>? onCurrency;
   final Market market;
   final Future<Uri?>? artwork;
+  final Future<Uri?> Function(PriceCheck)? uniqueArtwork;
   final String? error;
   final VoidCallback onClose, onPaste, onDrag;
 
@@ -67,9 +74,11 @@ class ItemScreenState extends State<ItemScreen> {
   List<Criterion> _filters = [];
   List<String> _leagues = [];
   List<String>? _names;
+  final _uniqueIcons = <String, Future<Uri?>>{};
   String? _uniqueName;
-  bool get _hiddenName =>
-      _unique && widget.check!.item.title == widget.check!.item.baseType;
+  bool get _hiddenName => widget.check?.item.needsUniqueChoice ?? false;
+  bool get _choosing =>
+      _hiddenName && !(_names?.contains(_uniqueName) ?? false);
   bool _busy = false;
   late String _display;
   Identification _identification = Identification.identified;
@@ -106,7 +115,7 @@ class ItemScreenState extends State<ItemScreen> {
   bool get _ready =>
       widget.check != null &&
       !widget.check!.ninjaOnly &&
-      (!_hiddenName || _uniqueName != null) &&
+      !_choosing &&
       !_busy &&
       !widget.recording &&
       (_unique ||
@@ -125,7 +134,7 @@ class ItemScreenState extends State<ItemScreen> {
     _quote =
         check.exchange ||
             (check.item.rarity == Rarity.unique &&
-                !check.item.flags.contains(ItemFlag.unidentified))
+                !check.item.needsUniqueChoice)
         ? (market.quote(check)..ignore())
         : null;
   }
@@ -138,13 +147,15 @@ class ItemScreenState extends State<ItemScreen> {
     _quote = null;
     _leagues = [];
     _uniqueName = null;
+    _uniqueIcons.clear();
     _names = null;
     _busy = false;
     _display = widget.display;
     final check = widget.check;
     if (check == null) return;
     _corruption = Corruption.of(check.item);
-    _identification = check.item.flags.contains(ItemFlag.unidentified)
+    _identification =
+        _hiddenName || check.item.flags.contains(ItemFlag.unidentified)
         ? Identification.unidentified
         : Identification.identified;
     final category = tradeCategory(check.item) ?? '';
@@ -253,6 +264,42 @@ class ItemScreenState extends State<ItemScreen> {
     }
   }
 
+  Future<Uri?>? _choiceArtwork(String name) {
+    final load = widget.uniqueArtwork;
+    final check = widget.check;
+    if (load == null || check == null) return null;
+    return _uniqueIcons.putIfAbsent(
+      name,
+      () => load(
+        PriceCheck(check.item, check.match, uniqueFilter: name),
+      ),
+    );
+  }
+
+  Widget _choiceIcon(String name) => SizedBox.square(
+    dimension: 32,
+    child: FutureBuilder<Uri?>(
+      future: _choiceArtwork(name),
+      builder: (context, snapshot) {
+        const fallback = Icon(Icons.diamond_outlined, color: _gold, size: 18);
+        final uri = snapshot.data;
+        if (uri == null) return fallback;
+        return Image(
+          image: uri.isScheme('file')
+              ? FileImage(File.fromUri(uri))
+              : NetworkImage(uri.toString()),
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      },
+    ),
+  );
+
+  void _selectUnique(String name) {
+    _uniqueName = name;
+    _edit();
+  }
+
   Widget _uniquePicker() {
     final names = _names;
     if (names == null) return const LinearProgressIndicator(minHeight: 2);
@@ -270,6 +317,59 @@ class ItemScreenState extends State<ItemScreen> {
         },
       );
     }
+    if (_choosing) {
+      return Expanded(
+        child: ListView.builder(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          itemCount: names.length + 1,
+          itemBuilder: (_, i) {
+            if (i == 0) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  context.tr(
+                    'Выбери уникальный предмет',
+                    'Choose a unique item',
+                  ),
+                  style: const TextStyle(fontSize: 15, color: _muted),
+                ),
+              );
+            }
+            final name = names[i - 1];
+            return Material(
+              color: i.isOdd ? _panel : const Color(0xff191d23),
+              child: InkWell(
+                onTap: () => _selectUnique(name),
+                hoverColor: const Color(0xff353b43),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      _choiceIcon(name),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          name,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            color: Color(0xffed9759),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const Icon(Icons.chevron_right, color: _muted, size: 18),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
     if (names.length == 1) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
@@ -282,14 +382,8 @@ class ItemScreenState extends State<ItemScreen> {
     return DeskMenu<String>(
       _uniqueName ?? '',
       {for (final n in names) n: n},
-      (n) {
-        _uniqueName = n;
-        _edit();
-      },
-      placeholder: context.tr(
-        'Выбери уникальный предмет',
-        'Choose a unique item',
-      ),
+      _selectUnique,
+      icon: _choiceIcon,
     );
   }
 
@@ -376,7 +470,7 @@ class ItemScreenState extends State<ItemScreen> {
     _leagueChanged();
   }
 
-  Widget _header() => Container(
+  Widget _header(double width) => Container(
     height: 39,
     color: _panel,
     child: Row(
@@ -387,29 +481,34 @@ class ItemScreenState extends State<ItemScreen> {
             onPanStart: (_) => widget.onDrag(),
             child: const Padding(
               padding: EdgeInsets.only(left: 12, top: 6, bottom: 6),
-              child: Text(
-                'EXILE CHECK',
-                maxLines: 1,
-                overflow: TextOverflow.fade,
-                softWrap: false,
-                style: TextStyle(
-                  fontSize: 14,
-                  letterSpacing: 1.4,
-                  color: _gold,
-                  fontWeight: FontWeight.w700,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'EXILE CHECK',
+                  maxLines: 1,
+                  overflow: TextOverflow.fade,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 14,
+                    letterSpacing: 1.4,
+                    color: _gold,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
           ),
         ),
+        if (widget.updates case final updates?) UpdateButton(updates),
         if (_leagues.contains(market.league))
           ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth:
-                  ((widget.layout?.editor.width ??
-                              MediaQuery.sizeOf(context).width) -
-                          (widget.onChat == null ? 294 : 334))
-                      .clamp(90, 310),
+                  (width -
+                          (widget.onChat == null ? 294 : 334) -
+                          (widget.updates == null ? 0 : 104))
+                      .clamp(56, 310),
             ),
             child: DeskMenu(
               market.league,
@@ -420,9 +519,12 @@ class ItemScreenState extends State<ItemScreen> {
           ),
         if (widget.onBind != null)
           DeskButton(
-            Text(
-              widget.hotkey,
-              style: TextStyle(color: widget.recording ? _gold : _muted),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: width < 500 ? 70 : 128),
+              child: Text(
+                widget.hotkey,
+                style: TextStyle(color: widget.recording ? _gold : _muted),
+              ),
             ),
             widget.onBind,
             tip: context.tr('Изменить сочетание клавиш', 'Change shortcut'),
@@ -880,6 +982,45 @@ class ItemScreenState extends State<ItemScreen> {
       );
     }
     final result = _results;
+    if (_error case AmbiguousPassive(
+      :final filter,
+      :final names,
+    ) when names.isNotEmpty) {
+      final part = _visible
+          .expand((f) => f.parts)
+          .where((p) => identical(p.line, filter.line))
+          .firstOrNull;
+      if (part != null) {
+        return Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  filter.label,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: _gold, fontSize: 16),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  context.tr(
+                    'Выбери пассивное умение',
+                    'Choose the passive skill',
+                  ),
+                  style: const TextStyle(color: _muted, fontSize: 14),
+                ),
+                for (final choice in names.entries)
+                  DeskButton(Text(choice.value), () {
+                    part.passiveChoice = choice;
+                    _search();
+                  }),
+              ],
+            ),
+          ),
+        );
+      }
+    }
     if (result != null && result.lots.isNotEmpty) {
       return LotTable(
         result.lots,
@@ -985,7 +1126,7 @@ class ItemScreenState extends State<ItemScreen> {
                 ),
                 child: Column(
                   children: [
-                    _header(),
+                    _header(editorWidth.toDouble()),
                     if (widget.refreshFailed)
                       Text(
                         context.tr(
@@ -1057,8 +1198,11 @@ class ItemScreenState extends State<ItemScreen> {
             if (!side) {
               final left = (box.maxHeight - 160).clamp(
                 130.0,
-                226.0 +
-                    _visible.fold<int>(0, (n, f) => n + f.parts.length) * 38,
+                _choosing
+                    ? 428.0
+                    : 226.0 +
+                          _visible.fold<int>(0, (n, f) => n + f.parts.length) *
+                              38,
               );
               return Column(
                 children: [
@@ -1086,7 +1230,14 @@ class ItemScreenState extends State<ItemScreen> {
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     child: Row(
       children: [
-        Expanded(child: ItemHeading(item, widget.artwork)),
+        Expanded(
+          child: ItemHeading(
+            item,
+            _hiddenName && !_choosing
+                ? _choiceArtwork(_uniqueName!) ?? widget.artwork
+                : widget.artwork,
+          ),
+        ),
         if (!widget.check!.ninjaOnly)
           DivineRate(
             _rates,
@@ -1106,27 +1257,28 @@ class ItemScreenState extends State<ItemScreen> {
         QuoteStrip(_quote!, 1, key: ObjectKey(_quote)),
       _filterBar(item),
       if (_hiddenName) _uniquePicker(),
-      Expanded(
-        child: LayoutBuilder(
-          builder: (_, box) => ItemFilters(
-            _visible.where((f) => f.id != 'rune_sockets').toList(),
-            _edit,
-            box.maxHeight,
-            key: ObjectKey(item),
-            item: item,
-            damage: item.properties.where(
-              (p) => const {
-                Field.physical,
-                Field.elemental,
-                Field.fire,
-                Field.cold,
-                Field.lightning,
-                Field.chaos,
-              }.contains(p.field),
+      if (!_choosing)
+        Expanded(
+          child: LayoutBuilder(
+            builder: (_, box) => ItemFilters(
+              _visible.where((f) => f.id != 'rune_sockets').toList(),
+              _edit,
+              box.maxHeight,
+              key: ObjectKey(item),
+              item: item,
+              damage: item.properties.where(
+                (p) => const {
+                  Field.physical,
+                  Field.elemental,
+                  Field.fire,
+                  Field.cold,
+                  Field.lightning,
+                  Field.chaos,
+                }.contains(p.field),
+              ),
             ),
           ),
         ),
-      ),
     ],
   );
 }

@@ -3,7 +3,6 @@ import '../services/diagnostics.dart';
 import '../services/release_updates.dart';
 import '../services/update_controller.dart';
 import '../services/update_package.dart';
-import 'update_strip.dart';
 import 'overlay_layout.dart';
 import '../services/chat_bindings.dart';
 import 'chat_settings.dart';
@@ -153,7 +152,6 @@ class _AppState extends State<App> with WindowListener {
 
   GlobalKey<ItemScreenState> _screen = GlobalKey();
   Map<String, dynamic>? _resume;
-  late bool _offer;
   final _navigator = GlobalKey<NavigatorState>();
   final _artwork = PoeArtwork();
   late final _market = LiveMarket(_artwork);
@@ -215,8 +213,6 @@ class _AppState extends State<App> with WindowListener {
     } on IOException {
       // Default to the clipboard language.
     }
-    _offer = widget.updates.available != null;
-    widget.updates.addListener(_offerChanged);
     widget.updates.snapshot = _snapshot;
     _chat.start();
     windowManager.addListener(this);
@@ -279,16 +275,8 @@ class _AppState extends State<App> with WindowListener {
     return saved == null ? null : jsonEncode(saved);
   }
 
-  void _offerChanged() {
-    final show = widget.updates.available != null;
-    if (_offer == show || !mounted) return;
-    setState(() => _offer = show);
-    if (!_busy) unawaited(_fit());
-  }
-
   @override
   void dispose() {
-    widget.updates.removeListener(_offerChanged);
     widget.updates.snapshot = null;
     _chat.stop();
     _artwork.close();
@@ -413,7 +401,6 @@ class _AppState extends State<App> with WindowListener {
         work,
         equipment: !small,
         lines: lines,
-        noticeHeight: _offer ? UpdateStrip.height + UpdateStrip.gap : 0,
       );
       final next = layout.bounds(_tradeOpen);
       if (!mounted) return;
@@ -478,56 +465,44 @@ class _AppState extends State<App> with WindowListener {
         },
         child: child,
       ),
-      home: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_offer) ...[
-            SizedBox(
-              width: _layout?.editor.width ?? double.infinity,
-              child: UpdateStrip(widget.updates),
-            ),
-            const SizedBox(height: UpdateStrip.gap),
-          ],
-          Expanded(
-            child: ItemScreen(
-              key: _screen,
-              resume: _resume,
-              layout: _layout,
-              onTradeOpen: _resizeTrade,
-              refreshFailed: _copyFailed && _result != null,
-              currency: _currency,
-              display: _display,
-              onDisplay: (v) {
-                _display = v;
-                _save(_displayFile, v);
-              },
-              onBind: _record,
-              onChat: _configureChat,
-              recording: _recording,
-              hotkey: _recording
-                  ? _badKey
-                        ? (_en ? 'Unavailable · Esc' : 'Недоступно · Esc')
-                        : (_en ? 'Press keys…' : 'Нажми клавиши…')
-                  : shortcutLabel(_key, _en),
-              onCurrency: _chooseCurrency,
-              check: _result,
-              artwork: _icon,
-              market: _market,
-              error: !_checked || _result != null
-                  ? null
-                  : _copyFailed
-                  ? (_en
-                        ? 'Copy failed. Hover over the item and try again.'
-                        : 'Не удалось скопировать предмет. Наведи курсор и повтори.')
-                  : (_en
-                        ? 'Paste item text from PoE 2 in English or Russian.'
-                        : 'Нужен текст предмета из PoE 2 на русском или английском.'),
-              onPaste: () => _check(copy: false),
-              onDrag: _drag,
-              onClose: _close,
-            ),
-          ),
-        ],
+      home: ItemScreen(
+        key: _screen,
+        updates: widget.updates,
+        resume: _resume,
+        layout: _layout,
+        onTradeOpen: _resizeTrade,
+        refreshFailed: _copyFailed && _result != null,
+        currency: _currency,
+        display: _display,
+        onDisplay: (v) {
+          _display = v;
+          _save(_displayFile, v);
+        },
+        onBind: _record,
+        onChat: _configureChat,
+        recording: _recording,
+        hotkey: _recording
+            ? _badKey
+                  ? (_en ? 'Unavailable · Esc' : 'Недоступно · Esc')
+                  : (_en ? 'Press keys…' : 'Нажми клавиши…')
+            : shortcutLabel(_key, _en),
+        onCurrency: _chooseCurrency,
+        check: _result,
+        artwork: _icon,
+        uniqueArtwork: _artwork.localIcon,
+        market: _market,
+        error: !_checked || _result != null
+            ? null
+            : _copyFailed
+            ? (_en
+                  ? 'Copy failed. Hover over the item and try again.'
+                  : 'Не удалось скопировать предмет. Наведи курсор и повтори.')
+            : (_en
+                  ? 'Paste item text from PoE 2 in English or Russian.'
+                  : 'Нужен текст предмета из PoE 2 на русском или английском.'),
+        onPaste: () => _check(copy: false),
+        onDrag: _drag,
+        onClose: _close,
       ),
     ),
   );

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:exile_check/screens/overlay_layout.dart';
-import 'package:exile_check/screens/update_strip.dart';
+import 'package:exile_check/screens/update_button.dart';
 import 'package:exile_check/services/release_updates.dart';
 import 'package:exile_check/services/update_controller.dart';
 import 'package:exile_check/services/update_package.dart';
@@ -33,11 +33,15 @@ class FakeUpdates extends ReleaseUpdates {
   Future<void> install(
     Release release, {
     required void Function(double) progress,
+    required void Function(UpdateStage) stage,
     required Future<String?> Function() snapshot,
   }) async {
     attempts++;
     progress(0.35);
     await done.future;
+    stage(UpdateStage.verify);
+    stage(UpdateStage.extract);
+    stage(UpdateStage.prepare);
   }
 }
 
@@ -50,30 +54,58 @@ void main() {
       final controller = UpdateController(() async {
         restarts++;
       }, source: source);
+      final stages = <UpdateStage>{};
+      controller.addListener(() {
+        if (controller.installing) stages.add(controller.stage);
+      });
       await tester.pumpWidget(
         MaterialApp(
           home: Center(
-            child: SizedBox(width: 390, child: UpdateStrip(controller)),
+            child: UpdateButton(controller),
           ),
         ),
       );
       expect(find.text('Обновить'), findsNothing);
-      await controller.check();
+      await tester.tap(find.text('Проверить'));
       await tester.pump();
-      expect(find.text('v0.2.1'), findsOneWidget);
+      expect(find.byTooltip('Обновить до 0.2.1'), findsOneWidget);
       expect(source.attempts, 0);
       await tester.tap(find.text('Обновить'));
       await tester.pump();
-      expect(find.text('Загрузка 35%'), findsOneWidget);
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      await tester.tap(find.text('Обновить'));
+      expect(find.text('↓ 35%'), findsOneWidget);
+      await tester.tap(find.text('↓ 35%'));
       await tester.pump();
       expect(source.attempts, 1);
       expect(restarts, 0);
       source.done.complete();
       await tester.pump();
       expect(restarts, 1);
+      expect(stages, orderedEquals(UpdateStage.values));
+      expect(controller.busy, isFalse);
       expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'manual check gives transient feedback and detects a later release',
+    (tester) async {
+      final source = FakeUpdates()..next = null;
+      final updates = UpdateController(
+        () async => fail('restart'),
+        source: source,
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: Center(child: UpdateButton(updates))),
+      );
+      await tester.tap(find.text('Проверить'));
+      await tester.pump();
+      expect(find.text('Актуально'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text('Проверить'), findsOneWidget);
+      source.next = release('0.3.2');
+      await updates.check();
+      await tester.pump();
+      expect(find.text('Обновить'), findsOneWidget);
+      expect(source.attempts, 0);
     },
   );
   test('never installs a release replaced since the notification', () async {
@@ -90,7 +122,7 @@ void main() {
     expect(controller.busy, isFalse);
   });
   test(
-    'update strip leaves a gap and stays inside the monitor when trade expands',
+    'header remains inside the monitor when trade expands',
     () {
       for (final size in [
         const Size(500, 700),
@@ -98,17 +130,15 @@ void main() {
         const Size(1920, 1080),
       ]) {
         final work = const Offset(-200, 10) & size;
-        const extra = UpdateStrip.height + UpdateStrip.gap;
         final fit = OverlayLayout.fit(
           work,
           equipment: true,
           lines: 40,
-          noticeHeight: extra,
         );
         for (final open in [true, false]) {
           final rect = fit.bounds(open);
           expect(rect.top, greaterThanOrEqualTo(work.top));
-          expect(rect.top + extra, fit.editor.top);
+          expect(rect.top, fit.editor.top);
           expect(rect.bottom, lessThanOrEqualTo(work.bottom));
         }
       }

@@ -126,6 +126,9 @@ final class PoeItem {
   /// A one-line magic title can contain affixes. Resolving it needs a catalogue.
   final String? baseType;
   final Set<ItemFlag> flags;
+  bool get needsUniqueChoice =>
+      rarity == Rarity.unique &&
+      (flags.contains(ItemFlag.unidentified) || title == baseType);
   final List<ItemProperty> properties;
   final Requirements requirements;
   final List<GrantedSkill> skills;

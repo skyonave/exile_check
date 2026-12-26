@@ -13,6 +13,7 @@ class UpdateController extends ChangeNotifier {
   Release? available;
   bool checking = false, installing = false, failed = false, checked = false;
   int percent = 0;
+  UpdateStage stage = UpdateStage.download;
   bool get busy => checking || installing;
 
   Future<void> check({bool install = false}) async {
@@ -22,6 +23,7 @@ class UpdateController extends ChangeNotifier {
     checking = true;
     failed = false;
     percent = 0;
+    stage = UpdateStage.download;
     notifyListeners();
     try {
       final current = await _source.check();
@@ -33,9 +35,16 @@ class UpdateController extends ChangeNotifier {
           current.version == selected.version &&
           current.digest == selected.digest) {
         checking = false;
+        diagnostics.event('update-download ${current.version}');
         notifyListeners();
         await _source.install(
           current,
+          stage: (next) {
+            if (stage == next) return;
+            stage = next;
+            diagnostics.event('update-${next.name}');
+            notifyListeners();
+          },
           snapshot: () async => snapshot?.call(),
           progress: (fraction) {
             final next = (fraction * 100).floor().clamp(0, 100);
@@ -44,8 +53,9 @@ class UpdateController extends ChangeNotifier {
             notifyListeners();
           },
         );
+        stage = UpdateStage.restart;
+        notifyListeners();
         await onRestart();
-        return;
       }
     } catch (error, stack) {
       diagnostics.error('update', error, stack);
@@ -59,8 +69,14 @@ class UpdateController extends ChangeNotifier {
   String status(bool en) {
     if (installing) {
       if (checking) return en ? 'Checking…' : 'Проверка…';
-      if (percent >= 100) return en ? 'Preparing…' : 'Подготовка…';
-      return en ? 'Downloading $percent%' : 'Загрузка $percent%';
+      return switch (stage) {
+        UpdateStage.download =>
+          en ? 'Downloading $percent%' : 'Загрузка $percent%',
+        UpdateStage.verify => en ? 'Checking archive…' : 'Проверка архива…',
+        UpdateStage.extract => en ? 'Extracting…' : 'Распаковка…',
+        UpdateStage.prepare => en ? 'Saving session…' : 'Сохранение сессии…',
+        UpdateStage.restart => en ? 'Restarting…' : 'Перезапуск…',
+      };
     }
     if (checking) return en ? 'Checking…' : 'Проверка…';
     if (failed) {

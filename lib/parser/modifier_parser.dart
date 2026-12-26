@@ -18,9 +18,11 @@ bool hasMarker(String line) {
   return sources.containsKey(key) || kinds.containsKey(key);
 }
 
-final _collapsed = RegExp(r'\s*\((?:\.\.\.|…)\)$');
+// The client collapses linked descriptions to (), (...) or (…).
+// A linked passive can also occur mid-sentence, before a line wrap.
+final _collapsed = RegExp(r'\s*\(\s*(?:\.\.\.|…)?\s*\)');
 String _description(String text) =>
-    text.replaceFirst(unscalableSuffix, '').replaceFirst(_collapsed, '');
+    text.replaceAll(_collapsed, '').replaceFirst(unscalableSuffix, '').trim();
 
 bool _knownDescription(String text) {
   while (hasMarker(text)) {
@@ -85,7 +87,7 @@ Modifier parseModifier(String? header, List<String> lines) {
   final stats = <StatLine>[];
 
   for (final raw in _statLines(lines)) {
-    var text = raw.replaceAll('\n', ' ');
+    var text = raw.replaceAll('\n', ' ').replaceAll(_collapsed, '').trim();
     while (hasMarker(text)) {
       final match = _marker.firstMatch(text)!;
       final key = keyOf(match[1]!);
@@ -95,8 +97,7 @@ Modifier parseModifier(String? header, List<String> lines) {
       text = text.substring(0, match.start);
     }
     final fixed = unscalableSuffix.hasMatch(text);
-    // The advanced tooltip collapses descriptions to a literal "(...)".
-    text = _description(text);
+    text = text.replaceFirst(unscalableSuffix, '');
     final rolls = <Roll>[];
     final template = text.replaceAllMapped(rollPattern, (match) {
       final min = match[2] == null ? null : readNumber(match[2]!);
