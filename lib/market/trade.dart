@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'stat_aliases.dart';
 
+import '../catalog/base_names.dart';
 import '../parser/lexicon.dart';
 import '../parser/item.dart';
 import 'filters.dart';
@@ -312,8 +313,9 @@ class Results {
 }
 
 class Trade {
-  Trade(this.cache);
+  Trade(this.cache, {this.localBases});
   final MarketCache cache;
+  final Future<Set<String>> Function(PoeItem)? localBases;
   final _aliases = <String, StatAliases>{};
   final _probes = <String, DateTime>{};
   final _learning = <String, Future<void>>{};
@@ -362,15 +364,16 @@ class Trade {
   int _scheduled = 0;
   static const _api = '/api/trade2';
 
-  Future<List<Json>> _entries(String host, String type) async {
+  Future<List<Json>> _entries(String host, String type, {String? group}) async {
     final s = await cache.get(
       Uri.https(host, '$_api/data/$type'),
       valid: (v) =>
           rows(object(v)['result']).any((g) => rows(g['entries']).isNotEmpty),
     );
-    return rows(
-      object(s.data)['result'],
-    ).expand((g) => rows(g['entries'])).toList();
+    return rows(object(s.data)['result'])
+        .where((g) => group == null || g['id'] == null || g['id'] == group)
+        .expand((g) => rows(g['entries']))
+        .toList();
   }
 
   Future<List<String>> uniqueNames(PoeItem item) async {
@@ -388,6 +391,47 @@ class Trade {
         .toSet()
         .toList()
       ..sort();
+  }
+
+  Future<String> _resolveBase(PoeItem item, String host) async {
+    final parsed = item.baseType;
+    final local = await localBases?.call(item) ?? const <String>{};
+    if (parsed != null) {
+      // Avoid any extra HTTP request on a recognised normal base.
+      if (local.contains(keyOf(item.title))) return item.title;
+      if (local.contains(keyOf(parsed)) ||
+          (local.isEmpty && parsed != item.title)) {
+        return parsed;
+      }
+    }
+    final group = tradeCategory(item)?.split('.').first;
+    final types = (await _entries(
+      host,
+      'items',
+      group: group,
+    )).map((r) => r['type']).whereType<String>().toSet();
+    // The local index can lag a league. An exact Trade type always wins.
+    if (types.contains(item.title)) return item.title;
+    if (parsed != null && types.contains(parsed)) return parsed;
+    final candidate = local.isEmpty ? null : matchBase(item, local);
+    // A shorter type may represent a different item (e.g. Runeforged).
+    // Do not silently downgrade if the two dictionaries disagree.
+    final base = matchBase(
+      item,
+      types.where((name) {
+        if (local.isEmpty) return true;
+        if (candidate == null) return false;
+        return ' ${keyOf(name)} '.contains(' $candidate ');
+      }),
+    );
+    if (base == null) {
+      throw const MarketError(
+        'Не удалось однозначно определить базу',
+        null,
+        'Cannot identify the item base',
+      );
+    }
+    return base;
   }
 
   Future<Results> search(
@@ -408,25 +452,10 @@ class Trade {
     final ru = !item.english;
     final host = ru ? 'ru.pathofexile.com' : 'www.pathofexile.com';
     var base = item.baseType;
-    if (base == null && (exactBase || tradeCategory(item) == null)) {
-      final title = ' ${keyOf(item.title)} ';
-      final matches =
-          (await _entries(host, 'items'))
-              .map((r) => r['type'])
-              .whereType<String>()
-              .where((s) => s.isNotEmpty && title.contains(' ${keyOf(s)} '))
-              .toSet()
-              .toList()
-            ..sort((a, b) => b.length.compareTo(a.length));
-      if (matches.isEmpty ||
-          matches.where((s) => s.length == matches.first.length).length != 1) {
-        throw const MarketError(
-          'Не удалось однозначно определить базу',
-          null,
-          'Cannot identify the item base',
-        );
-      }
-      base = matches.first;
+    final category = tradeCategory(item);
+    if ((exactBase || category == null) &&
+        (base == null || (item.rarity == Rarity.normal && category != null))) {
+      base = await _resolveBase(item, host);
     }
     final url = Uri.https(host, '$_api/search/poe2/$league');
     final aliases = _aliases.putIfAbsent(

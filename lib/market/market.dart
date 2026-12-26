@@ -1,5 +1,6 @@
 import 'dart:io';
 import '../catalog/poe_artwork.dart';
+import '../services/diagnostics.dart';
 import 'filters.dart';
 import 'market_http.dart';
 import 'ninja.dart';
@@ -28,7 +29,7 @@ class LiveMarket implements Market {
   final _http = MarketHttp();
   late final _cache = MarketCache(_http.send);
   late final _ninja = Ninja(_cache);
-  late final _trade = Trade(_cache);
+  late final _trade = Trade(_cache, localBases: artwork.localBases);
   late final _preference = File('${_cache.root.path}/league.txt');
   late String _selected = _savedLeague();
 
@@ -99,13 +100,28 @@ class LiveMarket implements Market {
     Corruption? corruption,
     Identification identification = Identification.any,
     bool exactBase = false,
-  }) => _trade.search(
-    check,
-    league,
-    filters,
-    corruption: corruption,
-    identification: identification,
-    exactBase: exactBase,
-  );
+  }) async {
+    try {
+      return await _trade.search(
+        check,
+        league,
+        filters,
+        corruption: corruption,
+        identification: identification,
+        exactBase: exactBase,
+      );
+    } on MarketError catch (error) {
+      if (error.status != null) {
+        final item = check.item;
+        diagnostics.event(
+          'trade HTTP ${error.status}${error == MarketError.unknownBase ? ' unknown-base' : ''} '
+          '${item.english ? 'en' : 'ru'} ${item.rarity.name} exact=$exactBase '
+          'ilvl=${item.itemLevel} sockets=${item.sockets.length}',
+        );
+      }
+      rethrow;
+    }
+  }
+
   void close() => _http.close();
 }

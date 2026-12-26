@@ -97,6 +97,9 @@ class ItemScreenState extends State<ItemScreen> {
 
   Timer? _hover;
   bool _exactBase = false;
+  bool get _baseItem =>
+      widget.check?.item.rarity == Rarity.normal ||
+      widget.check?.item.rarity == Rarity.magic;
   late Corruption _corruption;
   late Future<DivineRates> _rates;
 
@@ -107,7 +110,7 @@ class ItemScreenState extends State<ItemScreen> {
       !_busy &&
       !widget.recording &&
       (_unique ||
-          (widget.check!.item.rarity == Rarity.normal && _exactBase) ||
+          (_baseItem && _exactBase) ||
           _count > 0 ||
           _identification == Identification.unidentified);
 
@@ -144,10 +147,12 @@ class ItemScreenState extends State<ItemScreen> {
     _identification = check.item.flags.contains(ItemFlag.unidentified)
         ? Identification.unidentified
         : Identification.identified;
-    _exactBase =
-        check.item.rarity == Rarity.normal || tradeCategory(check.item) == null;
-    _filters = check.exchange ? [] : Criterion.from(check.item);
     final category = tradeCategory(check.item) ?? '';
+    _exactBase = _baseItem || category.isEmpty;
+    _filters = check.exchange ? [] : Criterion.from(check.item);
+    if (_baseItem) {
+      _filters.where((f) => f.id == 'ilvl').firstOrNull?.enabled = true;
+    }
     if (check.item.rarity == Rarity.normal && check.item.sockets.isNotEmpty) {
       _filters.where((f) => f.id == 'rune_sockets').firstOrNull?.enabled = true;
     }

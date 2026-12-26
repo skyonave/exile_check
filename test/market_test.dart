@@ -378,7 +378,7 @@ void main() {
     }
   });
   test(
-    'English quality prefix is display-only for three-socket normal armour',
+    'Exceptional is display-only on three-socket normal armour',
     () async {
       final check = parse(File('test/fixtures/coat.en.txt').readAsStringSync());
       expect(check.item.title, 'Exceptional Hardleather Coat');
@@ -407,6 +407,98 @@ void main() {
         'Item Class: Misc\nRarity: Normal\nExceptional Verisium\n--------\nItem Level: 1',
       );
       expect(plain.item.baseType, 'Exceptional Verisium');
+    },
+  );
+  test(
+    'Exceptional boots without Quality use the ordinary Trade type',
+    () async {
+      final check = parse(
+        File('test/fixtures/boots.en.txt').readAsStringSync(),
+      );
+      expect(check.item.title, 'Exceptional Wanderer Shoes');
+      expect(check.item.baseType, 'Wanderer Shoes');
+      expect(check.item.quality, isNull);
+      final filters = Criterion.from(check.item);
+      for (final f in filters) {
+        f.enabled = f.id == 'rune_sockets' || f.id == 'ilvl';
+      }
+      final trade = Trade(
+        cache((uri, {body, etag}) async {
+          expect(uri.host, 'www.pathofexile.com');
+          final query = body!['query'];
+          expect(query['type'], 'Wanderer Shoes');
+          expect(query['filters']['type_filters']['filters'], {
+            'rarity': {'option': 'normal'},
+            'ilvl': {'min': 82},
+          });
+          expect(query['filters']['equipment_filters']['filters'], {
+            'total_augment_sockets': {'min': 2},
+          });
+          return const Reply({'id': 'test', 'total': 0, 'result': []});
+        }),
+      );
+      await trade.search(check, 'Standard', filters, exactBase: true);
+    },
+  );
+  test(
+    'magic exact base resolves the type without the affix and keeps ilvl',
+    () async {
+      final check = parse(
+        File('test/fixtures/flask.en.txt').readAsStringSync(),
+      );
+      final level = Criterion.from(
+        check.item,
+      ).singleWhere((f) => f.id == 'ilvl')..enabled = true;
+      final trade = Trade(
+        cache((uri, {body, etag}) async {
+          if (body == null) {
+            expect(uri.path, '/api/trade2/data/items');
+            return const Reply({
+              'result': [
+                {
+                  'entries': [
+                    {'type': 'Life Flask'},
+                    {'type': 'Ultimate Life Flask'},
+                  ],
+                },
+              ],
+            });
+          }
+          final query = body['query'];
+          expect(query['type'], 'Ultimate Life Flask');
+          expect(query['filters']['type_filters']['filters'], {
+            'rarity': {'option': 'magic'},
+            'ilvl': {'min': 80},
+          });
+          return const Reply({'id': 'test', 'total': 0, 'result': []});
+        }),
+      );
+      await trade.search(check, 'Standard', [level], exactBase: true);
+    },
+  );
+  test(
+    'Trade rejection distinguishes unknown bases without echoing response text',
+    () async {
+      final error = await MarketError.tradeRejection(
+        Stream.fromIterable([
+          '{"error":{"code":2,"message":"Unknown item '.codeUnits,
+          'base type"}}'.codeUnits,
+        ]),
+      );
+      expect(error, same(MarketError.unknownBase));
+      expect(error.status, 400);
+      for (final body in [
+        '<html>private',
+        '{"error":{"message":"private"}}',
+        'x' * 8193,
+      ]) {
+        final other = await MarketError.tradeRejection(
+          Stream.value(body.codeUnits),
+        );
+        expect(other.status, 400);
+        expect(other, isNot(same(error)));
+        expect(other.message, isNot(contains('private')));
+      }
     },
   );
   test(

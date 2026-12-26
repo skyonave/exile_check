@@ -18,6 +18,35 @@ class MarketError implements Exception {
   final int? status;
   @override
   String toString() => message;
+
+  static const unknownBase = MarketError(
+    'Trade не распознал базу предмета. Попробуй отключить «Точная база».',
+    400,
+    'Trade did not recognize the item base. Try turning off “Exact base”.',
+  );
+
+  static Future<MarketError> tradeRejection(Stream<List<int>> response) async {
+    const fallback = MarketError(
+      'Trade отклонил запрос. Проверь лигу и фильтры',
+      400,
+      'Trade rejected the request. Check the league and filters',
+    );
+    // Only expose known errors. A proxy may return HTML or echo the request.
+    final bytes = <int>[];
+    await for (final chunk in response) {
+      if (bytes.length + chunk.length > 8192) return fallback;
+      bytes.addAll(chunk);
+    }
+    try {
+      final data = object(jsonDecode(utf8.decode(bytes)));
+      if (object(data['error'])['message'] == 'Unknown item base type') {
+        return unknownBase;
+      }
+    } on FormatException {
+      return fallback;
+    }
+    return fallback;
+  }
 }
 
 class Reply {
@@ -75,6 +104,9 @@ class MarketHttp {
         if (status == 304) {
           await res.drain<void>();
           return Reply(null, notModified: true, etag: etag, maxAge: maxAge);
+        }
+        if (status == 400 && source == 'Trade') {
+          throw await MarketError.tradeRejection(res);
         }
         if (status != 200) {
           await res.listen(null).cancel();

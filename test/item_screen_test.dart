@@ -298,11 +298,11 @@ void main() {
     await show(tester, 'flask');
     expect(find.byType(Checkbox), findsNWidgets(2)); // item level + one prefix
     expect(find.text('Наличие'), findsNothing);
-    expect(find.text('Найти'), findsOneWidget);
+    expect(find.text('Найти · 1'), findsOneWidget);
     expect(tester.widget<Checkbox>(find.byType(Checkbox).last).value, isFalse);
     await tester.tap(find.text('Мгновенное восстановление'));
     await tester.pumpAndSettle();
-    expect(find.text('Найти · 1'), findsOneWidget);
+    expect(find.text('Найти · 2'), findsOneWidget);
     expect(tester.widget<Checkbox>(find.byType(Checkbox).last).value, isTrue);
   });
 
@@ -728,12 +728,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Найти · 3'), findsOneWidget);
   });
+  testWidgets('normal and magic items start with exact base and minimum ilvl', (
+    tester,
+  ) async {
+    for (final (fixture, expected) in [
+      ('base', ['rune_sockets 3', 'ilvl 82']),
+      ('flask', ['ilvl 80']),
+    ]) {
+      await show(tester, fixture);
+      await tester.tap(find.byKey(const ValueKey('submit')));
+      await tester.pumpAndSettle();
+      expect(market.lastExact, isTrue);
+      expect(market.requests.last, unorderedEquals(expected));
+    }
+    await tester.tap(find.byTooltip('Точная база'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.lastExact, isFalse);
+    expect(market.requests.last, ['ilvl 80']);
+  });
+
   testWidgets('white base, adjustable socket chip and persistent ilvl fields', (
     tester,
   ) async {
     await show(tester, 'base');
     expect(find.text('Гнёзда · 3'), findsOneWidget);
-    expect(find.text('Найти · 1'), findsOneWidget);
+    expect(find.text('Найти · 2'), findsOneWidget);
     expect(
       tester
           .widget<FilterToggle>(

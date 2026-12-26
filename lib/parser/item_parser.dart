@@ -4,12 +4,13 @@ import 'item.dart';
 import 'lexicon.dart';
 import 'modifier_parser.dart';
 
-// Quality adjectives are displayed in the title but absent from Trade types.
-final _superior = RegExp(
-  r'^(?:superior|образцов(?:ый|ая|ое|ые)) +',
+// Equipment title prefixes aren't part of the Trade base type.
+const _superior = r'(?:superior|образцов(?:ый|ая|ое|ые))';
+final _qualityPrefix = RegExp('^$_superior +', caseSensitive: false);
+final _equipmentPrefix = RegExp(
+  '^(?:(?:$_superior|exceptional) +)+',
   caseSensitive: false,
 );
-final _exceptional = RegExp(r'^exceptional +', caseSensitive: false);
 final _separator = RegExp(r'^-{8,}$');
 final _spaces = RegExp(r'[\t \u00a0\u202f]+');
 final _number = RegExp(r'(?<!\d)[+-]?\d+(?:[.,]\d+)?');
@@ -97,11 +98,15 @@ final class ItemParser {
 
     var base = names.length == 2 ? names.last : names.first;
     if (rarity == Rarity.normal && names.length == 1) {
-      base = base.replaceFirst(_superior, '');
-      // Exceptional can also be part of a real name (Exceptional Verisium).
-      if (body.properties.any((p) => p.field == Field.quality)) {
-        base = base.replaceFirst(_exceptional, '');
-      }
+      // Extra sockets can appear without Quality. Keep genuine names such
+      // as Exceptional Verisium when neither equipment field is present.
+      final equipment = body.properties.any(
+        (p) => p.field == Field.sockets || p.field == Field.quality,
+      );
+      base = base.replaceFirst(
+        equipment ? _equipmentPrefix : _qualityPrefix,
+        '',
+      );
     }
     return PoeItem(
       raw: text,

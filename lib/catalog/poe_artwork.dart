@@ -9,12 +9,19 @@ import '../market/price_check.dart';
 import '../parser/item.dart';
 import '../parser/lexicon.dart' show keyOf;
 import 'artwork_store.dart';
+import 'base_names.dart';
 import 'sections.dart';
 
 const _root = '/image/Art/2DItems/';
 const _cdn = 'cdn.poe2db.tw';
 typedef _Artwork = ({String base, String? unique, Uri url});
 typedef _Section = List<_Artwork>;
+
+// Equipment pages also list skills and crafting currencies.
+bool _equipmentBase(_Artwork row) =>
+    row.unique == null &&
+    row.url.path.startsWith(_root) &&
+    !row.url.path.startsWith('${_root}Currency/');
 
 String _normalize(String value) => keyOf(value.replaceAll(RegExp(r'\s+'), ' '));
 
@@ -311,6 +318,19 @@ final class PoeArtwork {
     }
   }
 
+  // Trade can consult the class index even when the image was bundled.
+  // Looking up a name must never download a PoE2DB page.
+  Future<Set<String>> localBases(PoeItem item) async {
+    final section = itemSection(item.itemClass);
+    if (section == null) return const {};
+    final locale = item.english ? 'us' : 'ru';
+    final url = Uri.https('poe2db.tw', '/$locale/$section');
+    final rows = _known[url] ?? await _store?.readIndex(url, _decode);
+    if (rows == null) return const {};
+    _known[url] ??= rows;
+    return rows.where(_equipmentBase).map((row) => row.base).toSet();
+  }
+
   Future<Uri?> resolve(PriceCheck check) async {
     final icon = check.match?.icon;
     if (icon != null) return _iconUrl(icon);
@@ -333,20 +353,14 @@ final class PoeArtwork {
         if (exact != null || !allowBase) return exact;
       }
       final bases = rows.where((r) => r.unique == null);
-      if (item.baseType == null && item.rarity == Rarity.magic) {
-        final matches = bases
-            .where((r) => ' $title '.contains(' ${r.base} '))
-            .toList();
-        matches.sort((a, b) => b.base.length.compareTo(a.base.length));
-        if (matches.isEmpty) return null;
-        return matches
-            .where((r) => r.base.length == matches.first.base.length)
-            .map((r) => r.url)
-            .toSet()
-            .singleOrNull;
-      }
+      final target =
+          (item.rarity == Rarity.normal || item.baseType == null) &&
+              !check.exchange
+          ? matchBase(item, bases.where(_equipmentBase).map((r) => r.base)) ??
+                base
+          : base;
       return bases
-          .where((r) => r.base == base)
+          .where((r) => r.base == target)
           .map((r) => r.url)
           .toSet()
           .singleOrNull;

@@ -1,0 +1,12 @@
+Item Class: Boots
+Rarity: Normal
+Exceptional Wanderer Shoes
+--------
+Evasion Rating: 122
+Energy Shield: 37
+--------
+Requires: Level 65, 47 Dex, 47 Int
+--------
+Sockets: S S
+--------
+Item Level: 82
