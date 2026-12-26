@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 
 const appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.4.0',
+  defaultValue: '0.4.1',
 );
 const _repo = 'skyonave/exile_check';
 const _asset = 'exile-check-win64.zip';
@@ -93,6 +93,29 @@ class Release {
       if (await partial.exists()) await partial.delete();
     }
   }
+
+  Future<void> prepareArchive(
+    Stream<List<int>> data,
+    Directory temp, {
+    required void Function(double) progress,
+    required void Function(UpdateStage) stage,
+  }) async {
+    final zip = await verifyAndSave(
+      data,
+      temp,
+      progress: (fraction) {
+        progress(fraction);
+        if (fraction == 1) stage(UpdateStage.verify);
+      },
+    );
+    stage(UpdateStage.extract);
+    await _extract(zip.path, temp.path);
+    await zip.delete();
+  }
+
+  // Keep the worker outside the scope that captures UI callbacks.
+  static Future<void> _extract(String zipPath, String tempPath) =>
+      Isolate.run(() => extractUpdate(File(zipPath), Directory(tempPath)));
 }
 
 class ReleaseUpdates {
@@ -172,17 +195,12 @@ class ReleaseUpdates {
         if (reply.statusCode != 200) {
           throw HttpException('Download ${reply.statusCode}');
         }
-        final zip = await release.verifyAndSave(
+        await release.prepareArchive(
           reply.timeout(const Duration(seconds: 25)),
           temp,
-          progress: (fraction) {
-            progress(fraction);
-            if (fraction == 1) stage(UpdateStage.verify);
-          },
+          progress: progress,
+          stage: stage,
         );
-        stage(UpdateStage.extract);
-        await Isolate.run(() => extractUpdate(zip, temp));
-        await zip.delete();
         stage(UpdateStage.prepare);
         await armUpdate(temp, snapshot);
         started = true;

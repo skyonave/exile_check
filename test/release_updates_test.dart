@@ -1,19 +1,21 @@
 import 'dart:io';
+import 'dart:isolate';
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:exile_check/services/release_updates.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final data = [1, 2, 3, 4];
-  Map<String, dynamic> manifest(String tag) => {
+  Map<String, dynamic> manifest(String tag, {List<int>? bytes}) => {
     'tag_name': tag,
     'draft': false,
     'prerelease': false,
     'assets': [
       <String, dynamic>{
         'name': 'exile-check-win64.zip',
-        'size': 4,
-        'digest': 'sha256:${sha256.convert(data)}',
+        'size': (bytes ?? data).length,
+        'digest': 'sha256:${sha256.convert(bytes ?? data)}',
         'state': 'uploaded',
         'browser_download_url': 'https://example.org/other.exe',
       },
@@ -83,6 +85,45 @@ void main() {
     final json = manifest('v2.0.0');
     json['assets'].add(json['assets'][0]);
     expect(() => Release.newer(json, current: '1.0.0'), throwsFormatException);
+  });
+  test('extracts without sending UI callbacks to the worker isolate', () async {
+    final dir = Directory.systemTemp.createTempSync('release-test-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final archive = Archive();
+    for (final name in [
+      'exile_check.exe',
+      'exile_apply.exe',
+      'flutter_windows.dll',
+      'data/app.so',
+      'data/icudtl.dat',
+      'data/flutter_assets/AssetManifest.bin',
+      'data/flutter_assets/assets/catalog.json',
+      'data/flutter_assets/assets/artwork/trade.json',
+      'hotkey_manager_windows_plugin.dll',
+      'screen_retriever_windows_plugin.dll',
+      'tray_manager_plugin.dll',
+      'window_manager_plugin.dll',
+    ]) {
+      archive.addFile(ArchiveFile(name, data.length, data));
+    }
+    final bytes = ZipEncoder().encode(archive);
+    final release = Release.newer(
+      manifest('v0.4.1', bytes: bytes),
+      current: '0.4.0',
+    )!;
+    // A ReceivePort, like the UI state behind the callbacks, cannot be sent.
+    final port = ReceivePort();
+    addTearDown(port.close);
+    final events = port.take(3).toList();
+    await release.prepareArchive(
+      Stream.value(bytes),
+      dir,
+      progress: (fraction) => port.sendPort.send(fraction),
+      stage: (stage) => port.sendPort.send(stage),
+    );
+    expect(await events, [1.0, UpdateStage.verify, UpdateStage.extract]);
+    expect(File('${dir.path}/next/data/app.so').readAsBytesSync(), data);
+    expect(File('${dir.path}/exile-check-win64.zip').existsSync(), isFalse);
   });
   test('no executable left for a broken stream or wrong hash', () async {
     final dir = Directory.systemTemp.createTempSync('release-test');

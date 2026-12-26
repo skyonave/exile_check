@@ -53,6 +53,34 @@ jobs:
           }
           & $compiler "/DAppVersion=$env:APP_VERSION" tool/installer.iss
           if ($LASTEXITCODE -or !(Test-Path build/exile-check-setup.exe)) { throw 'Installer build failed' }
+      - name: Verify ZIP upgrade and application restart
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $out = 'build/windows/x64/runner/Release'
+          $probe = Join-Path $env:RUNNER_TEMP 'update-probe'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          $exe = Join-Path $probe 'exile_check.exe'
+          Get-ChildItem $out | Where-Object Name -ne 'exile_check.exe' | Copy-Item -Destination $probe -Recurse
+          dart compile exe tool/check_update.dart -o $exe
+          if ($LASTEXITCODE) { throw 'Cannot compile update probe' }
+          & $exe
+          if ($LASTEXITCODE) { throw 'Update preparation failed' }
+          # Only the restarted app removes the staging directory after
+          # exchanging ready/complete markers with exile_apply.exe.
+          $deadline = (Get-Date).AddSeconds(75)
+          while (Get-ChildItem -LiteralPath $probe -Filter '.exile-swap-*' -Force) {
+            if ((Get-Date) -gt $deadline) { throw 'Update did not complete' }
+            Start-Sleep -Milliseconds 500
+          }
+          $app = Get-Process -Name exile_check -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
+          if (!$app -or $app.WaitForExit(2000)) { throw 'Updated app did not stay running' }
+          Stop-Process -InputObject $app
+          foreach ($file in 'exile_check.exe', 'data/app.so') {
+            if ((Get-FileHash "$out/$file").Hash -ne (Get-FileHash "$probe/$file").Hash) {
+              throw "Unexpected installed file: $file"
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -83,13 +111,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          opts=(--draft --target "$GITHUB_SHA" --title "Exile Check $tag")
+          opts=(--draft --target "$GITHUB_SHA" --title "Exile Check $tag" --notes "")
           if [[ "$VERSION" == *-beta.* ]]; then opts+=(--prerelease); fi
-          if [[ -f ".github/releases/$tag.md" ]]; then
-            opts+=(--notes-file ".github/releases/$tag.md")
-          else
-            opts+=(--generate-notes)
-          fi
           gh release create "$tag" dist/exile-check-setup.exe dist/exile-check-win64.zip "${opts[@]}"
           gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$tag" '
             any(.[]; .tag_name == $tag and .draft and
