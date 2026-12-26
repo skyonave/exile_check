@@ -47,6 +47,14 @@ Future<void> main(List<String> args) async {
     http.close();
   }
   final entries = <String, Json>{}, downloads = <String, Uri>{};
+  // Lineage gems come from the poe.ninja exchange, outside Trade /static.
+  if (await index.exists()) {
+    final previous = object(jsonDecode(await index.readAsString()));
+    for (final entry in previous.entries) {
+      final gem = object(entry.value);
+      if (gem['group'] == 'LineageSupportGems') entries[entry.key] = gem;
+    }
+  }
   for (final g in en) {
     for (final r in rows(g['entries'])) {
       final id = r['id'] as String;

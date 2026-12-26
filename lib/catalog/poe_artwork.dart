@@ -31,7 +31,7 @@ bool _allowed(Uri url) =>
     url.userInfo.isEmpty &&
     url.port == 443 &&
     (url.path.startsWith(_root) ||
-        url.path.startsWith('/image/Art/2DArt/SkillIcons/')) &&
+        url.path.toLowerCase().startsWith('/image/art/2dart/skillicons/')) &&
     url.path.endsWith('.webp');
 
 Uri _iconUrl(String icon) => Uri.https(_cdn, '$_root$icon.webp');
@@ -58,10 +58,12 @@ _Section _parse(String page) {
       in html
           .parse(page)
           .querySelectorAll('div.d-flex.border-top, table.filters tr')) {
-    final gem = row.localName == 'tr';
+    final gem =
+        row.localName == 'tr' ||
+        row.querySelector('a.gemitem img, a[class*="gem_"] img') != null;
     final image = row.querySelector(
       gem
-          ? 'a[class*="gem_"] img'
+          ? 'a[class*="gem_"] img, a.gemitem img'
           : 'a.whiteitem img, a.UniqueItem img, a.item_currency img',
     );
     if (image == null) continue;
@@ -75,7 +77,7 @@ _Section _parse(String page) {
     if (url == null) continue;
     final label = gem
         ? row
-              .querySelectorAll('a[class*="gem_"]')
+              .querySelectorAll('a[class*="gem_"], a.gemitem')
               .where((a) => a.text.trim().isNotEmpty)
               .firstOrNull
         : row.querySelector(

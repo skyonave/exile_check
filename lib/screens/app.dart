@@ -1,4 +1,16 @@
 import 'dart:async';
+import 'dart:math' as math;
+import '../expedition/expedition.dart';
+import '../expedition/price_overlay.dart';
+import '../expedition/scanner.dart';
+import 'settings_panel.dart';
+import 'stash_panel.dart';
+import '../stash/scanner.dart';
+import '../stash/tabs.dart';
+import '../stash/quad_catalog.dart';
+import '../stash/live_offers.dart';
+import '../stash/offer_overlay.dart';
+import '../stash/highlight.dart';
 import '../services/diagnostics.dart';
 import '../services/release_updates.dart';
 import '../services/update_controller.dart';
@@ -51,26 +63,211 @@ class App extends StatefulWidget {
 class _AppState extends State<App> with WindowListener {
   late final _hotkeyFile = File('${_file.parent.path}/hotkey.json');
   late HotKey _key = loadShortcut(_hotkeyFile);
+  late final _menuFile = File('${_file.parent.path}/menu-key.json');
+  late HotKey _menuKey = loadShortcut(_menuFile, fallback: menuShortcut);
+  late final _scanFile = File('${_file.parent.path}/scan-key.json');
+  late HotKey _scanKey = loadShortcut(_scanFile, fallback: scanShortcut);
+  final _scanRequests = ValueNotifier<int>(0);
+  bool _scanBound = false, _openingScan = false;
+  late final _features = File('${_file.parent.path}/expedition.json');
+  late final _labels = PriceOverlay(widget.assets);
+  late final _expedition = Expedition(
+    assets: widget.assets,
+    scan: scanGame,
+    log: diagnostics.event,
+    quote: _market.rewards,
+    rates: _market.rates,
+    league: () => _market.league,
+    present: _labels.paint,
+    clear: _labels.clear,
+  );
+  bool _menu = false, _along = false, _menuBound = false;
+  ShortcutTarget _target = ShortcutTarget.item;
+  final _scanner = StashScanner();
+  late final _offers = LiveOffers(
+    scan: scanOffers,
+    catalog: _loadCatalog,
+    read: (capture, assets) async =>
+        (await capture.read(index: await _scanner.prepareQuad(assets))).read,
+    quote: _market.rewards,
+    rates: _market.rates,
+    league: () => _market.league,
+    paint: (page, current) => OfferOverlay.paint(page, current, _en),
+    clear: OfferOverlay.clear,
+    visible: OfferOverlay.visible,
+  );
+  bool _stashOpen = false;
+  TradeAssets? _quadAssets;
+  Future<TradeAssets>? _catalogLoad;
+  Future<TradeAssets> _loadCatalog() async {
+    try {
+      return _quadAssets ??= await (_catalogLoad ??= quadCatalog(
+        widget.assets,
+      ));
+    } finally {
+      _catalogLoad = null;
+    }
+  }
+
+  double get _panelHeight => _stashOpen ? 620 : 566;
+
+  Future<void> _showStash(bool open) async {
+    if (_busy || _binding) return;
+    if (_recording) _record(_target);
+    if (open) {
+      _busy = true;
+      try {
+        await _loadCatalog();
+      } catch (e, st) {
+        diagnostics.error('quad-catalog', e, st);
+        if (mounted && _menu) await windowManager.show();
+        final overlay = _navigator.currentState?.overlay;
+        if (mounted && overlay != null) {
+          await showDialog<void>(
+            context: overlay.context,
+            builder: (ctx) => AlertDialog(
+              content: Text(
+                _en
+                    ? 'Could not load item icons'
+                    : 'Не удалось загрузить иконки предметов',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          );
+        }
+        return;
+      } finally {
+        _busy = false;
+      }
+      if (!mounted || !_menu) return;
+    }
+    _besideOffers = false;
+    setState(() => _stashOpen = open);
+    await _fit();
+  }
+
+  StashCapture? _openingCapture;
+  bool _besideOffers = false;
+  Future<void> _quickScan() async {
+    if (_busy ||
+        _openingScan ||
+        _binding ||
+        _chatOpen ||
+        _recording ||
+        !mounted) {
+      return;
+    }
+    _openingScan = true;
+    try {
+      if (!_stashOpen) {
+        await _openMenu(reveal: false);
+        if (!mounted || !_menu) return;
+        await _showStash(true);
+        if (!mounted || !_menu) return;
+        // Capture before revealing a hidden panel. Otherwise the first scan
+        // flashes the checker and briefly takes focus away from the game.
+        if (_stashOpen && !await windowManager.isVisible()) {
+          _busy = true;
+          try {
+            _openingCapture = await _scanner.capture();
+          } on StashError {
+            // The normal scan below can retry after focus has settled.
+          } catch (e, st) {
+            diagnostics.error('stash-capture', e, st);
+          } finally {
+            _busy = false;
+          }
+        }
+        if (!mounted || !_menu) return;
+        await windowManager.show();
+        await windowManager.focus();
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      if (mounted && _stashOpen) _scanRequests.value++;
+    } finally {
+      _openingScan = false;
+      _openingCapture = null;
+    }
+  }
+
+  Future<StashScan> _scanStash() async {
+    if (_busy) throw StashError.game;
+    _busy = true;
+    try {
+      if (!mounted || !_stashOpen) throw StashError.game;
+      final initial = _openingCapture;
+      _openingCapture = null;
+      if (initial != null) {
+        return await _recognizeScan(initial);
+      }
+      final StashCapture capture;
+      try {
+        await windowManager.hide();
+        capture = await _scanner.capture();
+      } finally {
+        if (mounted && _menu) {
+          await windowManager.show();
+          await windowManager.focus();
+        }
+      }
+      return await _recognizeScan(capture);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<StashScan> _recognizeScan(StashCapture capture) async {
+    final result = await _scanner.recognize(
+      capture,
+      widget.assets,
+      _quadAssets!,
+    );
+    if (mounted &&
+        _menu &&
+        _stashOpen &&
+        !_along &&
+        _besideOffers != result.tab.offers) {
+      _besideOffers = result.tab.offers;
+      await _fit();
+    }
+    return result;
+  }
+
   bool _recording = false, _binding = false;
   late final _chatFile = File('${_file.parent.path}/chat.json');
-  late ChatShortcuts _chat = ChatShortcuts(ChatBinding.load(_chatFile, _key));
+  late GameShortcuts _chat;
+  GameShortcuts _gameKeys(List<ChatBinding> commands) => GameShortcuts(
+    commands,
+    scanKey: _scanBound ? _scanKey : null,
+    onScan: (_) => unawaited(_quickScan()),
+  );
   bool _chatOpen = false;
 
   Future<void> _configureChat() async {
     if (_chatOpen || _binding) return;
-    if (_recording) _record();
+    if (_recording) _record(_target);
     _chatOpen = true;
     _autoHide.reset();
     try {
       final result = await showDialog<List<ChatBinding>>(
         context: _navigator.currentState!.overlay!.context,
-        builder: (_) => ChatSettings(_chat.bindings, _key),
+        builder: (_) => ChatSettings(
+          _chat.bindings,
+          _key,
+          menuKey: _menuKey,
+          scanKey: _scanBound ? _scanKey : null,
+        ),
       );
       if (result == null || !mounted) return;
       await _chat.stop();
       if (!mounted) return;
       _save(_chatFile, jsonEncode(result));
-      _chat = ChatShortcuts(result)..start();
+      _chat = _gameKeys(result)..start();
     } finally {
       _chatOpen = false;
     }
@@ -101,12 +298,13 @@ class _AppState extends State<App> with WindowListener {
     }
   }
 
-  void _record() {
+  void _record([ShortcutTarget target = ShortcutTarget.item]) {
     if (_binding) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _badKey = false;
-      _recording = !_recording;
+      _recording = !_recording || _target != target;
+      _target = target;
     });
   }
 
@@ -118,24 +316,44 @@ class _AppState extends State<App> with WindowListener {
     _binding = true;
     try {
       final candidate = pressedShortcut(physical);
-      if (shortcutLabel(candidate, true) != shortcutLabel(_key, true)) {
-        if (_chat.bindings.any(
-              (b) =>
-                  shortcutLabel(b.key, true) == shortcutLabel(candidate, true),
+      final target = _target;
+      final old = _keyFor(target);
+      final name = shortcutLabel(candidate, true);
+      if (!_bound(target) || name != shortcutLabel(old, true)) {
+        if (ShortcutTarget.values.any(
+              (t) =>
+                  t != target &&
+                  _bound(t) &&
+                  shortcutLabel(_keyFor(t), true) == name,
             ) ||
+            _chat.bindings.any((b) => shortcutLabel(b.key, true) == name) ||
             !shortcutFree(candidate)) {
           setState(() => _badKey = true);
           return;
         }
-        await registerShortcut(candidate, _pressed);
-        if (!mounted) {
-          await hotKeyManager.unregister(candidate);
-          return;
+        if (target == ShortcutTarget.scan) {
+          await _chat.stop();
+          if (!mounted) return;
+          _scanKey = candidate;
+          _scanBound = true;
+          _chat = _gameKeys(_chat.bindings)..start();
+          _save(_scanFile, jsonEncode(candidate.toJson()));
+        } else {
+          final menu = target == ShortcutTarget.menu;
+          await registerShortcut(candidate, menu ? _menuPressed : _pressed);
+          if (!mounted) {
+            await hotKeyManager.unregister(candidate);
+            return;
+          }
+          if (_bound(target)) await hotKeyManager.unregister(old);
+          if (menu) {
+            _menuKey = candidate;
+            _menuBound = true;
+          } else {
+            _key = candidate;
+          }
+          _save(menu ? _menuFile : _hotkeyFile, jsonEncode(candidate.toJson()));
         }
-        final old = _key;
-        _key = candidate;
-        _save(_hotkeyFile, jsonEncode(_key.toJson()));
-        await hotKeyManager.unregister(old);
       }
       if (mounted) {
         setState(() {
@@ -192,6 +410,90 @@ class _AppState extends State<App> with WindowListener {
   bool _dragging = false;
   late final _autoHide = OverlayAutoHide(_close);
 
+  void _configure(bool enabled, String unit, {bool? ritual, bool? vendor}) {
+    _expedition.configure(enabled, unit);
+    final favours = ritual ?? _offers.enabled(StashTab.favours);
+    final shop = vendor ?? _offers.enabled(StashTab.vendor);
+    _offers.configure(ritual: favours, vendor: shop, currency: unit);
+    _save(
+      _features,
+      jsonEncode({
+        'enabled': enabled,
+        'currency': unit,
+        'ritual': favours,
+        'vendor': shop,
+      }),
+    );
+    setState(() {});
+  }
+
+  void _menuPressed(HotKey key) {
+    if (_chatOpen || _binding) return;
+    if (_recording) {
+      _record(_target);
+      return;
+    }
+    unawaited(_openMenu());
+  }
+
+  Future<void> _openMenu({bool reveal = true}) async {
+    if (_chatOpen || _binding || _busy) return;
+    _autoHide.reset();
+    if (!_menu) {
+      _busy = true;
+      try {
+        final keep = _result != null && await windowManager.isVisible();
+        if (!mounted) return;
+        setState(() {
+          _menu = true;
+          _along = keep;
+          _recording = false;
+          _tradeOpen = false;
+          _layout = null;
+        });
+        await windowManager.setPreventClose(true);
+        await _fit();
+      } finally {
+        _busy = false;
+      }
+    }
+    if (reveal) {
+      await windowManager.show();
+      await windowManager.focus();
+    }
+  }
+
+  Future<void> _closeMenu() async {
+    if (!_menu || _binding) return;
+    final showItem = _along;
+    if (!showItem) await windowManager.hide();
+    await windowManager.setPreventClose(false);
+    if (!mounted) return;
+    setState(() {
+      _menu = _along = _recording = _stashOpen = false;
+      _target = ShortcutTarget.item;
+      _autoHide.reset();
+    });
+    await _fit();
+  }
+
+  Future<void> _registerKeys() async {
+    await registerShortcut(_key, _pressed);
+    final name = shortcutLabel(_menuKey, true);
+    if (!mounted ||
+        name == shortcutLabel(_key, true) ||
+        _chat.bindings.any((b) => shortcutLabel(b.key, true) == name) ||
+        !shortcutFree(_menuKey)) {
+      return;
+    }
+    try {
+      await registerShortcut(_menuKey, _menuPressed);
+      if (mounted) setState(() => _menuBound = true);
+    } on PlatformException catch (error, stack) {
+      diagnostics.error('menu-shortcut', error, stack);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -214,9 +516,34 @@ class _AppState extends State<App> with WindowListener {
       // Default to the clipboard language.
     }
     widget.updates.snapshot = _snapshot;
-    _chat.start();
+    try {
+      if (_features.existsSync()) {
+        final prefs = jsonDecode(_features.readAsStringSync());
+        if (prefs case {
+          'enabled': bool enabled,
+          'currency': String unit,
+        } when const {'chaos', 'exalted', 'divine'}.contains(unit)) {
+          _expedition.configure(enabled, unit);
+          _offers.configure(
+            ritual: prefs['ritual'] == true,
+            vendor: prefs['vendor'] == true,
+            currency: unit,
+          );
+        }
+      }
+    } on Exception {
+      // Missing or damaged settings must never enable capture.
+    }
+    final scanName = shortcutLabel(_scanKey, true);
+    final commands = ChatBinding.load(_chatFile, _key);
+    _scanBound =
+        scanName != shortcutLabel(_key, true) &&
+        scanName != shortcutLabel(_menuKey, true) &&
+        !commands.any((b) => shortcutLabel(b.key, true) == scanName) &&
+        shortcutFree(_scanKey);
+    _chat = _gameKeys(commands)..start();
     windowManager.addListener(this);
-    final binding = registerShortcut(_key, _pressed);
+    final binding = _registerKeys();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await binding;
       if (!mounted) return;
@@ -278,6 +605,10 @@ class _AppState extends State<App> with WindowListener {
   @override
   void dispose() {
     widget.updates.snapshot = null;
+    _scanRequests.dispose();
+    _offers.dispose();
+    _expedition.dispose();
+    if (_menuBound) hotKeyManager.unregister(_menuKey);
     _chat.stop();
     _artwork.close();
     _market.close();
@@ -292,14 +623,15 @@ class _AppState extends State<App> with WindowListener {
     if (_chatOpen || event is! KeyDownEvent) return false;
     if (_recording) {
       if (event.logicalKey == LogicalKeyboardKey.escape) {
-        _record();
+        _record(_target);
       } else {
         _bind(event.physicalKey);
       }
       return true;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
-      _close();
+      if (_menu && _stashOpen) return false;
+      if (!_menu) _close();
       return true;
     }
     if (FocusManager.instance.primaryFocus?.context?.widget is EditableText ||
@@ -307,6 +639,13 @@ class _AppState extends State<App> with WindowListener {
                 ?.findAncestorWidgetOfExactType<EditableText>() !=
             null) {
       return false;
+    }
+    if (_scanBound &&
+        event.physicalKey == _scanKey.physicalKey &&
+        shortcutLabel(pressedShortcut(event.physicalKey), true) ==
+            shortcutLabel(_scanKey, true)) {
+      unawaited(_quickScan());
+      return true;
     }
     if (event.logicalKey == LogicalKeyboardKey.keyV &&
         HardwareKeyboard.instance.isControlPressed) {
@@ -321,7 +660,10 @@ class _AppState extends State<App> with WindowListener {
     _busy = true;
     try {
       final refreshing =
-          copy && _result != null && await windowManager.isVisible();
+          copy &&
+          (!_menu || _along) &&
+          _result != null &&
+          await windowManager.isVisible();
       _autoHide.reset();
       final text = await (copy
           ? ClipboardService.captureItem(
@@ -340,6 +682,7 @@ class _AppState extends State<App> with WindowListener {
       final wasEnglish = _en;
       final asset = item == null ? null : widget.assets.forItem(item);
       setState(() {
+        _along = _menu;
         _layout = null;
         _screen = GlobalKey();
         _resume = null;
@@ -367,7 +710,8 @@ class _AppState extends State<App> with WindowListener {
 
   Future<void> _resizeTrade(bool open) async {
     final layout = _layout;
-    if (_busy ||
+    if (_menu ||
+        _busy ||
         _tradeOpen == open ||
         layout == null ||
         layout.tradeWidth == 0) {
@@ -392,6 +736,30 @@ class _AppState extends State<App> with WindowListener {
       final work =
           displays.map(areaOf).where((r) => r.contains(pointer)).firstOrNull ??
           areaOf(displays.first);
+      if (_menu) {
+        final width = math.min(work.width - 24, _along ? 1120.0 : 490.0);
+        final height = math.min(
+          work.height - 30,
+          _along ? 800.0 : _panelHeight,
+        );
+        await windowManager.setMinimumSize(const Size(420, 300));
+        await windowManager.setBounds(
+          Rect.fromCenter(
+            center: _besideOffers && _stashOpen && !_along
+                ? Offset(
+                    math.min(
+                      work.center.dx + width / 2 + 6,
+                      work.right - width / 2 - 6,
+                    ),
+                    work.center.dy,
+                  )
+                : work.center,
+            width: width,
+            height: height,
+          ),
+        );
+        return;
+      }
       final item = _result?.item;
       final lines = item == null || _result!.exchange
           ? 0
@@ -415,16 +783,23 @@ class _AppState extends State<App> with WindowListener {
   }
 
   void _close() {
-    if (_recording) _record();
+    if (_recording) _record(_target);
     _autoHide.reset();
+    if (_menu) {
+      if (_along) {
+        setState(() => _along = false);
+        unawaited(_fit());
+      }
+      return;
+    }
     _resizeTrade(false);
     windowManager.hide();
   }
 
   @override
   void onWindowBlur() {
-    if (_recording) _record();
-    if (!_busy) _autoHide.blur();
+    if (_recording) _record(_target);
+    if (!_busy && !_menu && !_chatOpen) _autoHide.blur();
   }
 
   @override
@@ -461,49 +836,154 @@ class _AppState extends State<App> with WindowListener {
       builder: (_, child) => MouseRegion(
         onEnter: (_) => _autoHide.enter(),
         onExit: (_) {
-          if (!_dragging && !_chatOpen) _autoHide.exit();
+          if (!_dragging && !_chatOpen && !_menu) _autoHide.exit();
         },
         child: child,
       ),
-      home: ItemScreen(
-        key: _screen,
-        updates: widget.updates,
-        resume: _resume,
-        layout: _layout,
-        onTradeOpen: _resizeTrade,
-        refreshFailed: _copyFailed && _result != null,
-        currency: _currency,
-        display: _display,
-        onDisplay: (v) {
-          _display = v;
-          _save(_displayFile, v);
-        },
-        onBind: _record,
-        onChat: _configureChat,
-        recording: _recording,
-        hotkey: _recording
-            ? _badKey
-                  ? (_en ? 'Unavailable · Esc' : 'Недоступно · Esc')
-                  : (_en ? 'Press keys…' : 'Нажми клавиши…')
-            : shortcutLabel(_key, _en),
-        onCurrency: _chooseCurrency,
-        check: _result,
-        artwork: _icon,
-        uniqueArtwork: _artwork.localIcon,
-        market: _market,
-        error: !_checked || _result != null
-            ? null
-            : _copyFailed
-            ? (_en
-                  ? 'Copy failed. Hover over the item and try again.'
-                  : 'Не удалось скопировать предмет. Наведи курсор и повтори.')
-            : (_en
-                  ? 'Paste item text from PoE 2 in English or Russian.'
-                  : 'Нужен текст предмета из PoE 2 на русском или английском.'),
-        onPaste: () => _check(copy: false),
-        onDrag: _drag,
-        onClose: _close,
+      home: ListenableBuilder(
+        listenable: widget.updates,
+        builder: (context, _) => _workspace(context),
       ),
     ),
   );
+
+  HotKey _keyFor(ShortcutTarget target) => switch (target) {
+    ShortcutTarget.menu => _menuKey,
+    ShortcutTarget.item => _key,
+    ShortcutTarget.scan => _scanKey,
+  };
+
+  bool _bound(ShortcutTarget target) => switch (target) {
+    ShortcutTarget.menu => _menuBound,
+    ShortcutTarget.item => true,
+    ShortcutTarget.scan => _scanBound,
+  };
+
+  String _shortcut(ShortcutTarget target) {
+    if (_recording && _target == target) {
+      if (_badKey) return _en ? 'Unavailable · Esc' : 'Недоступно · Esc';
+      return _en ? 'Press keys…' : 'Нажми клавиши…';
+    }
+    if (!_bound(target)) return _en ? 'Not assigned' : 'Не назначено';
+    return shortcutLabel(_keyFor(target), _en);
+  }
+
+  Widget _workspace(BuildContext context) {
+    final menu = _stashOpen
+        ? StashPanel(
+            key: ValueKey(_market.league),
+            onBack: () => _showStash(false),
+            onClose: _closeMenu,
+            onDrag: _drag,
+            file: (tab) => File(
+              '${_file.parent.path}/stash/${tab == StashTab.currency ? "" : "${tab.name}/"}${Uri.encodeComponent(_market.league)}.json',
+            ),
+            assets: _quadAssets!,
+            league: _market.league,
+            scan: _scanStash,
+            scanRequests: _scanRequests,
+            highlight: (slot, tab) => unawaited(
+              StashHighlight.show(
+                _scanner.viewport,
+                slot,
+                tab: tab,
+                folderOffset: _scanner.folderOffset,
+                layout: _scanner.layout,
+              ),
+            ),
+            rates: _market.rates,
+            quotes: _market.rewards,
+          )
+        : SettingsPanel(
+            onStash: () => _showStash(true),
+            expedition: _expedition,
+            updates: widget.updates,
+            league: _market.league,
+            onConfigure: _configure,
+            ritual: _offers.enabled(StashTab.favours),
+            vendor: _offers.enabled(StashTab.vendor),
+            onRitual: (value) => _configure(
+              _expedition.enabled,
+              _expedition.currency,
+              ritual: value,
+            ),
+            onVendor: (value) => _configure(
+              _expedition.enabled,
+              _expedition.currency,
+              vendor: value,
+            ),
+            onClose: _closeMenu,
+            onDrag: _drag,
+            onChat: _configureChat,
+            itemKey: _shortcut(ShortcutTarget.item),
+            menuKey: _shortcut(ShortcutTarget.menu),
+            scanKey: _shortcut(ShortcutTarget.scan),
+            onBind: _record,
+          );
+    if (_menu && !_along) return menu;
+    final checker = ItemScreen(
+      key: _screen,
+      onMenu: _openMenu,
+      menuTip:
+          '${context.tr("Меню", "Menu")} · ${_shortcut(ShortcutTarget.menu)}',
+      updateAvailable: widget.updates.available != null,
+      onLeague: () => setState(() {}),
+      resume: _resume,
+      layout: _layout,
+      onTradeOpen: _resizeTrade,
+      refreshFailed: _copyFailed && _result != null,
+      currency: _currency,
+      display: _display,
+      onDisplay: (v) {
+        _display = v;
+        _save(_displayFile, v);
+      },
+      onBind: _record,
+      onChat: _configureChat,
+      recording: _recording,
+      hotkey: _shortcut(ShortcutTarget.item),
+      onCurrency: _chooseCurrency,
+      check: _result,
+      artwork: _icon,
+      uniqueArtwork: _artwork.localIcon,
+      market: _market,
+      error: !_checked || _result != null
+          ? null
+          : _copyFailed
+          ? (_en
+                ? 'Copy failed. Hover over the item and try again.'
+                : 'Не удалось скопировать предмет. Наведи курсор и повтори.')
+          : (_en
+                ? 'Paste item text from PoE 2 in English or Russian.'
+                : 'Нужен текст предмета из PoE 2 на русском или английском.'),
+      onPaste: () => _check(copy: false),
+      onDrag: _drag,
+      onClose: _close,
+    );
+    if (!_menu) return checker;
+    return LayoutBuilder(
+      builder: (_, box) {
+        final width = math.max(950.0, box.maxWidth);
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(
+            width: width,
+            height: box.maxHeight,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 450,
+                  height: math.min(_panelHeight, box.maxHeight),
+                  child: menu,
+                ),
+                const SizedBox(width: 14),
+                Expanded(child: checker),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

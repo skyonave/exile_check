@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:win32/win32.dart';
+import 'chat_bindings.dart' show isGameWindow;
 
 final class ClipboardService {
   static Future<String?> read() async {
@@ -15,27 +16,26 @@ final class ClipboardService {
 
   static HWND? _source;
 
-  // Return focus only to the last successful source under the pointer.
+  // The settings menu may be opened before the very first item check.
+  // Only return focus to a known source or a verified game under the pointer.
   static Future<String?> captureItem({
     required bool overlayFocused,
     required bool Function(String) valid,
   }) async {
-    final target = overlayFocused ? _source : GetForegroundWindow();
-    if (target == null || !IsWindow(target)) return null;
+    var target = GetForegroundWindow();
     if (overlayFocused) {
       final point = calloc<POINT>();
       try {
-        if (!GetCursorPos(point).value ||
-            GetAncestor(WindowFromPoint(point.ref), GA_ROOT) != target) {
-          return null;
-        }
+        if (!GetCursorPos(point).value) return null;
+        target = GetAncestor(WindowFromPoint(point.ref), GA_ROOT);
+        if (target != _source && !isGameWindow(target)) return null;
       } finally {
         calloc.free(point);
       }
-      if (!SetForegroundWindow(target)) return null;
+      if (!IsWindow(target) || !SetForegroundWindow(target)) return null;
       await Future<void>.delayed(const Duration(milliseconds: 45));
     }
-    if (GetForegroundWindow() != target) return null;
+    if (!IsWindow(target) || GetForegroundWindow() != target) return null;
     // A held Alt/Shift would change the game's copy command.
     for (var i = 0; i < 100 && _extraModifier; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));

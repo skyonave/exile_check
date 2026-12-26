@@ -1,0 +1,304 @@
+// Called by the expedition worker or a manual currency tab scan.
+#include <windows.h>
+#include "expedition_state.h"
+#include "expedition_capture.h"
+#include <roapi.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace winrt::Windows;
+using Media::Ocr::OcrEngine;
+struct Frame {
+  int width;
+  int height;
+  const RGBQUAD* pixels;
+  const RGBQUAD& at(int x, int y) const { return pixels[y * width + x]; }
+};
+bool paper(RGBQUAD p) {
+  return p.rgbRed > 164 && p.rgbGreen > 143 && p.rgbBlue > 98 &&
+         p.rgbRed >= p.rgbBlue + 9 && p.rgbRed >= p.rgbGreen;
+}
+bool ink(RGBQUAD p) { return p.rgbRed < 95 && p.rgbGreen < 91 && p.rgbBlue < 85; }
+
+// Some renderers return success but supply an all-black client bitmap.
+bool hasImage(const Frame& f) {
+  for (int y = 8; y < f.height; y += 24) {
+    for (int x = 8; x < f.width; x += 24) {
+      const auto p = f.at(x, y);
+      if (p.rgbRed > 8 || p.rgbGreen > 8 || p.rgbBlue > 8) return true;
+    }
+  }
+  return false;
+}
+
+// Reward lines share a right edge, even when the runes wrap above the name.
+// Find the repeated transition from light parchment to the darker margin.
+int pageEdge(const Frame& f) {
+  std::vector<int> scores(f.width);
+  const int margin = f.height / 160;
+  for (int y = f.height / 9; y < f.height * 92 / 100; y += 2) {
+    for (int x = f.height / 3; x < f.width - margin; x += 2) {
+      if (!paper(f.at(x - 1, y)) || paper(f.at(x + 1, y)) ||
+          paper(f.at(x + margin, y))) continue;
+      int light = 0;
+      for (int i = 1; i <= 12; ++i) {
+        if (paper(f.at(x - i * f.height / 45, y))) ++light;
+      }
+      if (light >= 8) ++scores[x];
+    }
+  }
+  int best = 0, edge = 0;
+  for (int x = 2; x < f.width - 2; ++x) {
+    const int score = scores[x] * 2 + scores[x-2] + scores[x+2];
+    if (score > best) { best = score; edge = x; }
+  }
+  return best > f.height / 60 ? edge : 0;
+}
+
+struct Line { int top, bottom, left; };
+std::vector<Line> lines(const Frame& f, int edge) {
+  const int h = f.height;
+  std::vector<Line> result;
+  int top = 0, last = 0;
+  for (int y = h / 9; y < h * 94 / 100; ++y) {
+    int light = 0, dark = 0, right = 0;
+    for (int dx = h / 220; dx < h / 6; ++dx) {
+      const auto p = f.at(edge - dx, y);
+      if (paper(p)) ++light;
+      if (ink(p)) {
+        ++dark;
+        if (dx < h / 24) ++right;
+      }
+    }
+    if (light > h / 18 && dark >= h / 250 && right > 0) {
+      if (!top) top = y;
+      last = y;
+    }
+    if (!top || y - last <= h / 300) continue;
+    // At some scales only the lowercase body of the font meets the ink
+    // threshold. Include the ascenders and brackets in the OCR crop below.
+    if (last - top >= h / 170 && last - top < h / 28) {
+      int blank = 0, left = edge - h / 220;
+      for (; left > h / 20; --left) {
+        bool filled = false;
+        for (int row = top; row <= last; ++row) {
+          if (ink(f.at(left, row))) { filled = true; break; }
+        }
+        blank = filled ? 0 : blank + 1;
+        if (blank > h / 55 && edge - left > h / 12) break;
+      }
+      result.push_back({top - h/200, last + h/200, left});
+    }
+    top = 0;
+    if (result.size() > 25) return {};
+  }
+  return result;
+}
+
+constexpr int kPitch = 88;
+std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
+                       uint32_t previous) {
+  const int width = 1450;
+  const int height = static_cast<int>(rows.size()) * kPitch;
+  std::vector<uint8_t> pixels(width * height, 255);
+  uint32_t hash = 2166136261u;
+  auto mix = [&hash](uint32_t x) { hash = (hash ^ x) * 16777619u; };
+  mix(edge);
+  mix(f.height);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto& line = rows[i];
+    mix(line.top);
+    mix(line.left);
+    const int end = edge - f.height / 250;
+    // At 720p/768p glyphs have very few pixels. Enlarge them before OCR.
+    const bool low_resolution = f.height < 900;
+    const double target = low_resolution ? 2400.0 : 1900.0;
+    const int cutoff = low_resolution ? 65 : 68;
+    const double scale = std::min(target / f.height, (width - 20.0) / (end - line.left));
+    const int length = static_cast<int>((end - line.left) * scale);
+    const int depth = std::min(kPitch - 4, static_cast<int>((line.bottom - line.top) * scale));
+    for (int y = 0; y < depth; ++y) {
+      const int offset = (static_cast<int>(i)*kPitch + (kPitch-depth)/2 + y)*width + 8;
+      for (int x = 0; x < length; ++x) {
+        // Interpolate before increasing contrast to preserve thin brackets.
+        const double fx = x / scale, fy = y / scale;
+        const int px = static_cast<int>(fx), py = static_cast<int>(fy);
+        auto intensity = [&](int dx, int dy) {
+          const auto& p = f.at(line.left + px + dx, line.top + py + dy);
+          return (p.rgbRed + p.rgbGreen + p.rgbBlue) / 3;
+        };
+        int gray = intensity(0, 0);
+        if (low_resolution) {
+          const double rx = fx - px, ry = fy - py;
+          const double upper = gray * (1-rx) + intensity(1, 0) * rx;
+          const double lower = intensity(0, 1) * (1-rx) + intensity(1, 1) * rx;
+          gray = static_cast<int>(upper * (1-ry) + lower * ry);
+        }
+        pixels[offset+x] = static_cast<uint8_t>(std::clamp((gray-cutoff)*4, 0, 255));
+        if (!(x%4) && !(y%3)) mix(gray < 90);
+      }
+    }
+  }
+  if (hash == previous && previous) return L"same";
+  // Stack just the candidate text strips. Neither screenshots nor raw OCR
+  // are sent to any service or written to the filesystem.
+  Storage::Streams::DataWriter writer;
+  writer.WriteBytes(pixels);
+  auto bitmap = Graphics::Imaging::SoftwareBitmap::CreateCopyFromBuffer(
+      writer.DetachBuffer(), Graphics::Imaging::BitmapPixelFormat::Gray8, width, height);
+  std::vector<std::wstring> values(rows.size());
+  bool supported = false;
+  for (auto tag : {L"en-US", L"ru-RU"}) {
+    auto engine = OcrEngine::TryCreateFromLanguage(Globalization::Language(tag));
+    if (!engine) continue;
+    supported = true;
+    auto read = engine.RecognizeAsync(bitmap).get();
+    for (const auto& line : read.Lines()) {
+      if (!line.Words().Size()) continue;
+      const auto rect = line.Words().GetAt(0).BoundingRect();
+      size_t i = static_cast<size_t>(rect.Y + rect.Height/2) / kPitch;
+      if (i < rows.size()) values[i] += L"\t" + std::wstring(line.Text());
+    }
+  }
+  if (!supported) return L"unsupported";
+  std::wstring output = std::to_wstring(hash) + L" " + std::to_wstring(edge) +
+                        L" " + std::to_wstring(f.height);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    output += L"\n" + std::to_wstring((rows[i].top+rows[i].bottom)/2) + values[i];
+  }
+  return output;
+}
+std::wstring scan(const Frame& image, uint32_t previous) {
+  const int edge = pageEdge(image);
+  if (!edge) return {};
+  const auto candidates = lines(image, edge);
+  if (candidates.empty()) return {};
+  return recognize(image, edge, candidates, previous);
+}
+
+struct Apartment {
+  HRESULT result = RoInitialize(RO_INIT_MULTITHREADED);
+  ~Apartment() { if (SUCCEEDED(result)) RoUninitialize(); }
+};
+
+struct Capture {
+  HDC memory = CreateCompatibleDC(nullptr);
+  HBITMAP image = nullptr;
+  void* bits = nullptr;
+
+  bool initialize(int w, int h) {
+    if (!memory) return false;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    image = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    return image && bits && SelectObject(memory, image);
+  }
+
+  bool read(HWND owner, POINT origin, const Frame& frame) {
+    HDC source = GetDC(owner);
+    if (!source) return false;
+    const BOOL ok = BitBlt(memory, 0, 0, frame.width, frame.height,
+                           source, origin.x, origin.y,
+                           owner ? SRCCOPY : SRCCOPY | CAPTUREBLT);
+    GdiFlush();
+    ReleaseDC(owner, source);
+    return ok && hasImage(frame);
+  }
+
+  ~Capture() {
+    if (memory) DeleteDC(memory);
+    if (image) DeleteObject(image);
+  }
+};
+
+// GetDC(game) can contain only the black swap-chain background. Read the
+// visible client crop in physical pixels instead. Never OCR a stale location.
+bool activeCrop(HWND game, int w, int h, POINT& origin) {
+  RECT client{};
+  origin = {};
+  return game == GetForegroundWindow() && IsWindowVisible(game) &&
+         !IsIconic(game) && GetClientRect(game, &client) &&
+         client.right >= w && client.bottom == h && ClientToScreen(game, &origin);
+}
+
+// Both readers use the same foreground checks and renderer fallbacks.
+int captureFrame(HWND game, Capture& dc, Frame& frame, int* method, int requested_width = 0) {
+  *method = 0;
+  RECT area{};
+  if (!game || game != GetForegroundWindow() || IsIconic(game) ||
+      !GetClientRect(game, &area) || area.bottom < 500 || area.bottom > 8640) return 0;
+  const int h = area.bottom;
+  const int w = std::min<int>(area.right, std::max(h * 82 / 100, requested_width));
+  if (w < h/2) return 0;
+  if (!dc.initialize(w, h)) return -4;
+  POINT origin{}, after{};
+  if (!activeCrop(game, w, h, origin)) return 0;
+  frame = {w, h, static_cast<const RGBQUAD*>(dc.bits)};
+  *method = 1;
+  if (!dc.read(game, {}, frame)) {
+    if (!activeCrop(game, w, h, origin)) return 0;
+    *method = 2;
+    if (!dc.read(nullptr, origin, frame)) {
+      *method = 3;
+      if (!activeCrop(game, w, h, origin)) return 0;
+      if (!ReadExpeditionDxgi(game, origin, w, h, dc.bits)) return -5;
+      if (!hasImage(frame)) return -3;
+    }
+  }
+  if (!activeCrop(game, w, h, after) ||
+      origin.x != after.x || origin.y != after.y) return 0;
+  return 1;
+}
+}  // namespace
+
+extern "C" __declspec(dllexport) int ExileStash(HWND game, RGBQUAD* buffer,
+                                               int width, int height) noexcept {
+  try {
+    if (!buffer || height < 720 || height > 4320) return 0;
+    Capture dc;
+    Frame frame{};
+    int method = 0;
+    if (width <= 0 || width > height * 3) return 0;
+    const int result = captureFrame(game, dc, frame, &method, width);
+    if (result != 1) return result;
+    if (frame.width != width || frame.height != height) return 0;
+    std::copy_n(frame.pixels, width * height, buffer);
+    return 1;
+  } catch (...) { return -1; }
+}
+
+
+// Called only for a verified PoE 2 foreground window. Coordinates are physical
+// client pixels. Re-check focus before reading and after the OCR work.
+extern "C" __declspec(dllexport) int ExileScan(HWND game, uint32_t previous,
+                                               wchar_t* buffer, int capacity,
+                                               int* method) noexcept {
+  try {
+    Capture dc;
+    Frame frame{};
+    const int result = captureFrame(game, dc, frame, method);
+    if (result != 1) return result;
+    Apartment apartment;
+    if (FAILED(apartment.result)) return -1;
+    if (expedition_labels_lost.exchange(false)) previous = 0;
+    auto text = scan(frame, previous);
+    if (game != GetForegroundWindow() || text.empty()) return 0;
+    if (text == L"unsupported") return -2;
+    if (text.size() >= static_cast<size_t>(capacity)) return -1;
+    std::copy(text.begin(), text.end(), buffer);
+    return static_cast<int>(text.size());
+  } catch (...) { return -1; }
+}

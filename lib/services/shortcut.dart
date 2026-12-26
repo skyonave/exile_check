@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
 import 'package:win32/win32.dart' as win;
 
+enum ShortcutTarget { item, menu, scan }
+
 HotKey pressedShortcut(PhysicalKeyboardKey physical) => HotKey(
   key: physical,
   modifiers: [
@@ -22,11 +24,23 @@ HotKey defaultShortcut() => HotKey(
   modifiers: [HotKeyModifier.control],
 );
 
+HotKey menuShortcut() => HotKey(
+  key: PhysicalKeyboardKey.space,
+  modifiers: [HotKeyModifier.control],
+);
+
+HotKey scanShortcut() => HotKey(
+  key: PhysicalKeyboardKey.keyQ,
+  modifiers: [HotKeyModifier.control],
+);
+
 String shortcutLabel(HotKey key, bool en) => [
   if (key.modifiers?.contains(HotKeyModifier.control) == true) 'Ctrl',
   if (key.modifiers?.contains(HotKeyModifier.alt) == true) 'Alt',
   if (key.modifiers?.contains(HotKeyModifier.shift) == true) 'Shift',
-  key.physicalKey == PhysicalKeyboardKey.backquote && !en
+  key.physicalKey == PhysicalKeyboardKey.space
+      ? 'Space'
+      : key.physicalKey == PhysicalKeyboardKey.backquote && !en
       ? 'Ё'
       : key.physicalKey.keyLabel,
 ].join('+');
@@ -87,7 +101,7 @@ Future<void> registerShortcut(HotKey key, void Function(HotKey) onPress) {
   return hotKeyManager.register(systemShortcut(key), keyDownHandler: onPress);
 }
 
-HotKey loadShortcut(File file) {
+HotKey loadShortcut(File file, {HotKey Function() fallback = defaultShortcut}) {
   try {
     if (file.existsSync()) {
       final saved = HotKey.fromJson(jsonDecode(file.readAsStringSync()));
@@ -96,7 +110,7 @@ HotKey loadShortcut(File file) {
   } catch (_) {
     /* Invalid or obsolete shortcut. */
   }
-  return defaultShortcut();
+  return fallback();
 }
 
 // The Windows plugin doesn't propagate RegisterHotKey's failure.

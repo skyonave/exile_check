@@ -422,7 +422,11 @@ class LotCard extends StatelessWidget {
                             [
                               if (item['identified'] == false)
                                 context.tr('Не опознано', 'Unidentified'),
-                              if (item['ilvl'] != null) 'ilvl ${item['ilvl']}',
+                              if (lot.gemLevel case final level?)
+                                context.tr('Уровень $level', 'Level $level')
+                              else if (item['ilvl'] != null &&
+                                  item['frameType'] != 4)
+                                'ilvl ${item['ilvl']}',
                               if (sockets > 0)
                                 context.tr(
                                   'Гнёзд $sockets',
@@ -553,6 +557,7 @@ class LotTable extends StatefulWidget {
     this.lots,
     this.fallback, {
     super.key,
+    this.gem = false,
     required this.selected,
     required this.original,
     this.artwork,
@@ -560,6 +565,7 @@ class LotTable extends StatefulWidget {
     this.display = '',
     this.rates,
   });
+  final bool gem;
   final String display;
   final DivineRates? rates;
   final Set<String> selected;
@@ -694,7 +700,11 @@ class _LotTableState extends State<LotTable> {
     final cells = lot == null
         ? [
             context.tr('Цена', 'Price'),
-            exchange ? context.tr('Запас', 'Stock') : context.tr('Ур.', 'ilvl'),
+            exchange
+                ? context.tr('Запас', 'Stock')
+                : context.tr('Ур.', widget.gem ? 'Lvl' : 'ilvl'),
+            if (widget.gem) context.tr('Гнёзд', 'Slots'),
+            if (widget.gem && width >= 380) context.tr('Кач.', 'Qual.'),
             if (exchange) context.tr('Обмен', 'Ratio'),
             if (metric != null) labels[metric]!,
             if (showIndex) "Trade",
@@ -705,7 +715,12 @@ class _LotTableState extends State<LotTable> {
             widget.display.isEmpty || converted == null
                 ? context.fmt(lot.price)
                 : context.price(converted),
-            exchange ? '${lot.stock}' : '${lot.item['ilvl'] ?? "—"}',
+            exchange
+                ? '${lot.stock}'
+                : '${(widget.gem ? lot.gemLevel : lot.item['ilvl']) ?? "—"}',
+            if (widget.gem) '${rows(lot.item['sockets']).length}',
+            if (widget.gem && width >= 380)
+              '${context.fmt(lot.displayed['quality'] ?? 0)}%',
             if (exchange)
               '${context.fmt(lot.pay!)}/${context.fmt(lot.receive!)}',
             if (metric != null) value == null ? '—' : context.fmt(value),
@@ -723,6 +738,8 @@ class _LotTableState extends State<LotTable> {
                   ? 30
                   : e.$1 == 1
                   ? 10
+                  : widget.gem && (e.$1 == 2 || (width >= 380 && e.$1 == 3))
+                  ? 14
                   : showIndex && (e.$1 == 2 || e.$1 == 3)
                   ? 16
                   : e.$1 == cells.length - 1

@@ -63,7 +63,7 @@ bool isPoe2(String title, String executable) =>
       caseSensitive: false,
     ).hasMatch(executable);
 
-bool _game(win.HWND window) => using((arena) {
+bool isGameWindow(win.HWND window) => using((arena) {
   final buffer = arena<Uint16>(1024);
   final str = win.PWSTR(buffer.cast());
   final count = win.GetWindowText(window, str, 1024).value;
@@ -97,8 +97,10 @@ bool _game(win.HWND window) => using((arena) {
   }
 });
 
-class ChatShortcuts {
-  ChatShortcuts(this.bindings);
+class GameShortcuts {
+  GameShortcuts(this.bindings, {required this.scanKey, required this.onScan});
+  final HotKey? scanKey;
+  final void Function(HotKey) onScan;
   final List<ChatBinding> bindings;
   final _registered = <HotKey>[];
   Timer? _timer;
@@ -106,7 +108,11 @@ class ChatShortcuts {
   bool _sending = false;
   win.HWND? _last;
   void start() {
-    if (_timer != null || bindings.isEmpty || !Platform.isWindows) return;
+    if (_timer != null ||
+        (bindings.isEmpty && scanKey == null) ||
+        !Platform.isWindows) {
+      return;
+    }
     _timer = Timer.periodic(const Duration(milliseconds: 180), (_) => _sync());
     _sync();
   }
@@ -121,9 +127,18 @@ class ChatShortcuts {
 
   Future<void> _update(win.HWND current) async {
     try {
-      if (!_game(current)) {
+      if (!isGameWindow(current)) {
         await _clear();
       } else if (_registered.isEmpty) {
+        final key = scanKey;
+        if (key != null && _timer != null && shortcutFree(key)) {
+          await registerShortcut(key, (k) {
+            if (_timer != null && isGameWindow(win.GetForegroundWindow())) {
+              onScan(k);
+            }
+          });
+          _registered.add(key);
+        }
         for (final b in bindings) {
           if (_timer == null || win.GetForegroundWindow() != current) break;
           if (!shortcutFree(b.key)) continue;
@@ -153,7 +168,7 @@ class ChatShortcuts {
   Future<void> _send(ChatBinding b) async {
     if (_sending || _timer == null || !ChatBinding.valid(b.command)) return;
     final target = win.GetForegroundWindow();
-    if (!_game(target)) return;
+    if (!isGameWindow(target)) return;
     _sending = true;
     try {
       final trigger = win.VIRTUAL_KEY(shortcutCode(b.key)!);
@@ -168,7 +183,7 @@ class ChatShortcuts {
       }
       if (_timer == null ||
           win.GetForegroundWindow() != target ||
-          !_game(target)) {
+          !isGameWindow(target)) {
         return;
       }
       final units = b.command.codeUnits;

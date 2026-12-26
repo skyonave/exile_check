@@ -95,6 +95,7 @@ final class ItemParser {
       if (block.any((s) => classLabels.contains(_label(s)?.key))) return null;
       body.consume(block);
     }
+    if (rarity == Rarity.gem) body.normalizeGem();
 
     var base = names.length == 2 ? names.last : names.first;
     if (rarity == Rarity.normal && names.length == 1) {
@@ -135,6 +136,48 @@ final class _Body {
   final properties = <ItemProperty>[];
   final modifiers = <Modifier>[];
   final other = <String>[];
+
+  // Equipped gems include the character's global bonuses in displayed totals.
+  // Keep the copied text intact, but search and display the gem itself.
+  static final _global = RegExp(
+    r'^([+-]\d+)(%)?\s+(?:to\s+)?(levels?|quality|к уровню|к качеству|качества)\s+'
+    r'(?:from global (?:modifiers|mods)|от глобальных свойств)(?:\s+\(augmented\))?$',
+    caseSensitive: false,
+  );
+
+  void normalizeGem() {
+    final bonuses = <Field, int>{};
+    modifiers.removeWhere((mod) {
+      if (!mod.lines.every((line) => _global.hasMatch(line.raw))) return false;
+      other.addAll(mod.lines.map((l) => l.raw));
+      return true;
+    });
+    for (final line in other) {
+      final m = _global.firstMatch(line);
+      if (m == null) continue;
+      final field =
+          m[2] != null ||
+              keyOf(m[3]!).contains('качеств') ||
+              keyOf(m[3]!) == 'quality'
+          ? Field.quality
+          : Field.level;
+      bonuses[field] = (bonuses[field] ?? 0) + int.parse(m[1]!);
+    }
+    for (final entry in bonuses.entries) {
+      final index = properties.indexWhere((p) => p.field == entry.key);
+      if (index < 0) continue;
+      final p = properties[index];
+      if (p.values.isEmpty) continue;
+      final value = p.values.first - entry.value;
+      if (value < (p.field == Field.level ? 1 : 0)) continue;
+      properties[index] = (
+        field: p.field,
+        label: p.label,
+        text: p.field == Field.level ? '$value' : '$value%',
+        values: [value],
+      );
+    }
+  }
 
   void consume(List<String> block) {
     for (var i = 0; i < block.length;) {

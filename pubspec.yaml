@@ -1,5 +1,5 @@
 name: exile_check
-version: 0.3.1+5
+version: 0.4.0+6
 
 description: Path of exile 2 utils, price check, etc.
 publish_to: 'none'

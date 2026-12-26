@@ -3,7 +3,6 @@ import 'package:exile_check/screens/desktop.dart';
 import 'package:exile_check/screens/roll_slider.dart';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/screens/ui.dart';
-import 'package:exile_check/services/update_controller.dart';
 import 'package:exile_check/screens/trade_filters.dart';
 import 'dart:async';
 import 'dart:io';
@@ -119,10 +118,10 @@ PriceCheck sample(String name) => PriceCheck(
 void main() {
   late FakeMarket market;
   setUp(() => market = FakeMarket());
-  testWidgets('update action fits the RU and EN checker headers', (
+  testWidgets('settings action fits the RU and EN checker headers', (
     tester,
   ) async {
-    final updates = UpdateController(() async {});
+    var opens = 0;
     final assets = TradeAssets.fromJson(
       File('assets/artwork/trade.json').readAsStringSync(),
     );
@@ -136,7 +135,7 @@ void main() {
           switchLanguage: () {},
           child: MaterialApp(
             home: ItemScreen(
-              updates: updates,
+              onMenu: () => opens++,
               market: market,
               check: sample('currency'),
               error: null,
@@ -150,7 +149,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final action = tester.getCenter(find.text(en ? 'Check' : 'Проверить'));
+      final action = tester.getCenter(find.byIcon(Icons.tune));
+      await tester.tap(find.byIcon(Icons.tune));
+      expect(opens, en ? 2 : 1);
       expect(action.dy, lessThan(39));
       expect(
         action.dx,
@@ -220,6 +221,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('lineage has a price without a Trade panel', (tester) async {
+    await show(tester, 'lineage');
+    expect(find.textContaining('poe.ninja'), findsOneWidget);
+    expect(find.byKey(const ValueKey('submit')), findsNothing);
+    expect(market.requests, isEmpty);
+  });
+
+  testWidgets('skill gems search the selected level and gem sockets', (
+    tester,
+  ) async {
+    await show(tester, 'skill_gem');
+    expect(find.text('Уровень камня'), findsOneWidget);
+    expect(find.text('Не опознано'), findsNothing);
+    expect(find.text('Гнёзда · 4'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('socket-plus')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.requests.single, ['gem_level 10', 'gem_sockets 5']);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     '500x800 starts with rates only, retains source marks, no debug toolbar',

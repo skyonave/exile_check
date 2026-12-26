@@ -116,6 +116,19 @@ class Listing {
 
   num? indexedValue(String id) => number(object(item['extended'])[id]);
 
+  int? get gemLevel {
+    final level = number(item['gemLevel']);
+    if (level != null) return level.toInt();
+    for (final p in rows(item['properties'])) {
+      if (fieldLabels[keyOf(_clean('${p['name']}'))] == Field.level) {
+        return int.tryParse(
+          RegExp(r'\d+').firstMatch(_values(p['values']))?[0] ?? '',
+        );
+      }
+    }
+    return null;
+  }
+
   // extended may include projected quality. Compare the displayed rolls.
   Map<String, num> get displayed {
     final values = <String, num>{};

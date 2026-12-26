@@ -125,6 +125,7 @@ class ItemHeading extends StatelessWidget {
       Rarity.unique => const Color(0xffed9759),
       Rarity.rare => const Color(0xfff3dd8d),
       Rarity.magic => _blue,
+      Rarity.gem => const Color(0xff79deca),
       _ => Colors.white,
     };
     final currency = context.ui?.assets.forItem(item);

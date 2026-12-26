@@ -12,9 +12,13 @@ class ChatSettings extends StatefulWidget {
     this.checker, {
     super.key,
     this.available = shortcutFree,
+    this.menuKey,
+    this.scanKey,
   });
   final List<ChatBinding> initial;
   final HotKey checker;
+  final HotKey? menuKey;
+  final HotKey? scanKey;
   final bool Function(HotKey) available;
   @override
   State<ChatSettings> createState() => _ChatSettingsState();
@@ -63,6 +67,10 @@ class _ChatSettingsState extends State<ChatSettings> {
     final name = shortcutLabel(candidate, true);
     if (shortcutCode(candidate) == null ||
         name == shortcutLabel(widget.checker, true) ||
+        (widget.menuKey != null &&
+            name == shortcutLabel(widget.menuKey!, true)) ||
+        (widget.scanKey != null &&
+            name == shortcutLabel(widget.scanKey!, true)) ||
         _entries.any(
           (e) =>
               e != row && e.key != null && shortcutLabel(e.key!, true) == name,

@@ -136,6 +136,20 @@ final class PoeItem {
   final List<Modifier> modifiers;
   final List<String> otherLines;
 
+  bool get isGem => rarity == Rarity.gem;
+  bool get isLineage =>
+      isGem &&
+      otherLines.any(
+        (line) => line
+            .split(',')
+            .any(
+              (tag) => const {
+                'lineage',
+                'династический',
+              }.contains(tag.trim().toLowerCase()),
+            ),
+      );
+
   Iterable<ItemProperty> fields(Field field) =>
       properties.where((p) => p.field == field);
 

@@ -1,3 +1,4 @@
+import '../catalog/trade_assets.dart';
 import '../parser/item.dart';
 import '../parser/lexicon.dart';
 import 'market_http.dart';
@@ -103,11 +104,88 @@ class Ninja {
     );
   }
 
-  Uri _currency(String league) =>
+  Uri _currency(String league, [String group = 'Currency']) =>
       Uri.https('poe.ninja', '/poe2/api/economy/exchange/current/overview', {
         'league': league,
-        'type': 'Currency',
+        'type': group,
       });
+
+  /// Read each visible market category once, using the checker's cache.
+  /// Unsupported and unpriced assets are deliberately absent.
+  Future<Map<String, Quote>> rewards(
+    Iterable<TradeAsset> assets,
+    String league,
+  ) async {
+    final groups = <String, Map<String, TradeAsset>>{};
+    for (final asset in assets) {
+      if (asset.group == 'Base') continue;
+      (groups[asset.ninjaGroup] ??= {})[asset.id] = asset;
+    }
+    final result = <String, Quote>{};
+    await Future.wait(
+      groups.entries.map((group) async {
+        try {
+          final snapshot = await cache.get(
+            group.value.values.first.uniqueBase == null
+                ? _currency(league, group.key)
+                : Uri.https(
+                    'poe.ninja',
+                    '/poe2/api/economy/stash/current/item/overview',
+                    {'league': league, 'type': group.key},
+                  ),
+            valid: (v) => rows(object(v)['lines']).isNotEmpty,
+          );
+          final data = object(snapshot.data);
+          final core = object(data['core']);
+          final primary = core['primary'] ?? data['primary'];
+          if (primary is! String || primary.isEmpty) return;
+          final lines = rows(data['lines']);
+          final rate = _ratesFor(core, primary, lines);
+          for (final item in group.value.values) {
+            final id = item.id;
+            if (item.uniqueBase != null) {
+              // No tooltip: use the reference price for an ordinary uncorrupted
+              // example. Accept a name-only listing only if the base is absent.
+              final name = keyOf(item.en);
+              final base = keyOf(item.uniqueBase!);
+              final candidates = lines.where(
+                (r) => keyOf('${r['name']}') == name && r['corrupted'] != true,
+              );
+              final line =
+                  candidates
+                      .where((r) => keyOf('${r['baseType']}') == base)
+                      .singleOrNull ??
+                  (candidates.singleOrNull?['baseType'] == null
+                      ? candidates.singleOrNull
+                      : null);
+              final price = number(line?['primaryValue']);
+              if (price != null && price > 0) {
+                result[id] = Quote(
+                  price,
+                  primary,
+                  snapshot.updated,
+                  stale: snapshot.stale,
+                  cleanOnly: true,
+                );
+              }
+              continue;
+            }
+            final ratio = rate(id);
+            if (ratio == null || !ratio.isFinite || ratio <= 0) continue;
+            result[id] = Quote(
+              1 / ratio,
+              primary,
+              snapshot.updated,
+              stale: snapshot.stale,
+            );
+          }
+        } on Exception {
+          // A missing overview must not hide prices from other categories.
+        }
+      }),
+    );
+    return result;
+  }
 
   Future<List<String>> leagues() async {
     final s = await cache.get(

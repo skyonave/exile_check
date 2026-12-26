@@ -68,6 +68,7 @@ class _FilterRowState extends State<FilterRow> {
       'dps' when context.en => 'Total DPS',
       'edps' when context.en => 'Elemental DPS',
       'pdps' when context.en => 'Physical DPS',
+      'gem_level' => context.tr('Уровень камня', 'Gem level'),
       _ => part.label,
     };
     final label = Text(
@@ -394,7 +395,7 @@ class _FilterRowState extends State<FilterRow> {
             color: filter.enabled ? tint : const Color(0xffc7cdd7),
           ),
           inputFormatters: [
-            if (part.id == 'ilvl') ...[
+            if (part.id == 'ilvl' || part.id == 'gem_level') ...[
               FilteringTextInputFormatter.digitsOnly,
               LengthLimitingTextInputFormatter(3),
             ] else

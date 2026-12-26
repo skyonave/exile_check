@@ -14,8 +14,6 @@ import '../market/price_check.dart';
 import '../market/trade.dart';
 import '../parser/item.dart';
 import '../services/browser.dart';
-import '../services/update_controller.dart';
-import 'update_button.dart';
 import 'item_visuals.dart';
 import 'listings.dart';
 import 'trade_filters.dart';
@@ -29,7 +27,10 @@ class ItemScreen extends StatefulWidget {
     super.key,
     required this.check,
     this.layout,
-    this.updates,
+    this.onMenu,
+    this.onLeague,
+    this.menuTip,
+    this.updateAvailable = false,
     this.resume,
     this.onTradeOpen,
     required this.market,
@@ -51,7 +52,10 @@ class ItemScreen extends StatefulWidget {
   });
   final PriceCheck? check;
   final OverlayLayout? layout;
-  final UpdateController? updates;
+  final VoidCallback? onMenu;
+  final VoidCallback? onLeague;
+  final String? menuTip;
+  final bool updateAvailable;
   final Map<String, dynamic>? resume;
   final ValueChanged<bool>? onTradeOpen;
   final bool refreshFailed;
@@ -119,6 +123,7 @@ class ItemScreenState extends State<ItemScreen> {
       !_busy &&
       !widget.recording &&
       (_unique ||
+          widget.check!.item.isGem ||
           (_baseItem && _exactBase) ||
           _count > 0 ||
           _identification == Identification.unidentified);
@@ -459,6 +464,7 @@ class ItemScreenState extends State<ItemScreen> {
   });
 
   void _leagueChanged() {
+    widget.onLeague?.call();
     _edit();
     final check = widget.check!;
     _ninja(check);
@@ -500,14 +506,23 @@ class ItemScreenState extends State<ItemScreen> {
             ),
           ),
         ),
-        if (widget.updates case final updates?) UpdateButton(updates),
+        if (widget.onMenu != null)
+          DeskButton(
+            Icon(
+              widget.updateAvailable ? Icons.system_update_alt : Icons.tune,
+              size: 19,
+              color: widget.updateAvailable ? _gold : _muted,
+            ),
+            widget.onMenu,
+            tip: widget.menuTip,
+          ),
         if (_leagues.contains(market.league))
           ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth:
                   (width -
                           (widget.onChat == null ? 294 : 334) -
-                          (widget.updates == null ? 0 : 104))
+                          (widget.onMenu == null ? 0 : 35))
                       .clamp(56, 310),
             ),
             child: DeskMenu(
@@ -547,7 +562,7 @@ class ItemScreenState extends State<ItemScreen> {
   );
 
   Widget _filterBar(PoeItem item) {
-    final sockets = _filters.where((f) => f.id == "rune_sockets").singleOrNull;
+    final sockets = _filters.where((f) => f.sockets).singleOrNull;
     final count = int.tryParse(sockets?.min ?? '') ?? 0;
     Widget adjust(int delta) {
       final next = count + delta;
@@ -615,7 +630,7 @@ class ItemScreenState extends State<ItemScreen> {
                     },
                   ),
                   const SizedBox(width: 12),
-                  if (item.rarity != Rarity.normal)
+                  if (item.rarity != Rarity.normal && !item.isGem)
                     FilterToggle(
                       label: context.tr('Не опознано', 'Unidentified'),
                       tip: context.tr('Опознание', 'Identification'),
@@ -1025,6 +1040,7 @@ class ItemScreenState extends State<ItemScreen> {
       return LotTable(
         result.lots,
         _uniqueName ?? widget.check!.item.title,
+        gem: widget.check!.item.isGem,
         display: _display,
         rates: rates,
         key: ObjectKey(result),
@@ -1261,21 +1277,23 @@ class ItemScreenState extends State<ItemScreen> {
         Expanded(
           child: LayoutBuilder(
             builder: (_, box) => ItemFilters(
-              _visible.where((f) => f.id != 'rune_sockets').toList(),
+              _visible.where((f) => !f.sockets).toList(),
               _edit,
               box.maxHeight,
               key: ObjectKey(item),
               item: item,
-              damage: item.properties.where(
-                (p) => const {
-                  Field.physical,
-                  Field.elemental,
-                  Field.fire,
-                  Field.cold,
-                  Field.lightning,
-                  Field.chaos,
-                }.contains(p.field),
-              ),
+              damage: item.isGem
+                  ? const []
+                  : item.properties.where(
+                      (p) => const {
+                        Field.physical,
+                        Field.elemental,
+                        Field.fire,
+                        Field.cold,
+                        Field.lightning,
+                        Field.chaos,
+                      }.contains(p.field),
+                    ),
             ),
           ),
         ),

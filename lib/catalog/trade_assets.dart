@@ -3,7 +3,15 @@ import 'dart:convert';
 import '../parser/lexicon.dart';
 
 final class TradeAsset {
-  const TradeAsset(this.id, this.en, this.ru, this.asset, this.group);
+  const TradeAsset(
+    this.id,
+    this.en,
+    this.ru,
+    this.asset,
+    this.group, {
+    this.uniqueBase,
+  });
+  final String? uniqueBase;
   final String id, en, ru, asset, group;
 
   String get ninjaGroup {
@@ -41,6 +49,19 @@ final class TradeAsset {
 }
 
 final class TradeAssets {
+  TradeAssets.extended(
+    TradeAssets exchange,
+    Iterable<TradeAsset> equipment, {
+    Map<String, String> aliases = const {},
+  }) {
+    _ids.addAll(exchange._ids);
+    _aliases.addAll(aliases);
+    _names.addAll(exchange._names);
+    for (final item in equipment) {
+      _ids[item.id] = item;
+    }
+  }
+
   TradeAssets.fromJson(String text) {
     final entries = jsonDecode(text) as Map<String, dynamic>;
     for (final entry in entries.entries) {
@@ -60,12 +81,17 @@ final class TradeAssets {
   }
 
   final _ids = <String, TradeAsset>{};
+  final _aliases = <String, String>{};
   final _names = <String, Set<TradeAsset>>{};
   Iterable<TradeAsset> get all => _ids.values;
-  TradeAsset? byId(String id) => _ids[id];
+  TradeAsset? byId(String id) => _ids[_aliases[id] ?? id];
   TradeAsset? forItem(PoeItem item) {
     final exact = named(item.title);
-    if (exact != null) return exact;
+    if (exact != null &&
+        (!item.isGem ||
+            const {'UncutGems', 'LineageSupportGems'}.contains(exact.group))) {
+      return exact;
+    }
     final level = item.value(Field.level);
     if (level == null) return null;
     final gem =

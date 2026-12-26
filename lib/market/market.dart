@@ -1,5 +1,6 @@
 import 'dart:io';
 import '../catalog/poe_artwork.dart';
+import '../catalog/trade_assets.dart';
 import '../services/diagnostics.dart';
 import 'filters.dart';
 import 'market_http.dart';
@@ -92,6 +93,9 @@ class LiveMarket implements Market {
 
   @override
   Future<DivineRates> rates() => _ninja.rates(league);
+
+  Future<Map<String, Quote>> rewards(Iterable<TradeAsset> items) =>
+      _ninja.rewards(items, league);
 
   @override
   Future<Results> search(

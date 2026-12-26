@@ -1,0 +1,423 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:exile_check/catalog/trade_assets.dart';
+import 'package:exile_check/market/market_http.dart';
+import 'package:exile_check/market/ninja.dart';
+import 'package:exile_check/stash/quad.dart';
+import 'package:exile_check/stash/quad_catalog.dart';
+import 'package:exile_check/stash/reader.dart';
+import 'package:exile_check/stash/scanner.dart';
+import 'package:exile_check/stash/summary.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _width = 944, _height = 1151;
+StashFrame _frame({int step = 28}) {
+  final bytes = Uint8List(4 * _width * _height);
+  for (var y = 0; y < 672; y++) {
+    for (var x = 0; x < 672; x++) {
+      if (x % step != 0 && y % step != 0) continue;
+      final k = 4 * ((135 + y) * _width + 18 + x);
+      bytes.fillRange(k, k + 3, 24);
+    }
+  }
+  return StashFrame(bytes, _width, _height);
+}
+
+Uint8List _icon(int red, int green, int blue) {
+  final bytes = Uint8List(32 * 32 * 4);
+  for (var i = 0; i < bytes.length; i += 4) {
+    bytes[i] = red;
+    bytes[i + 1] = green;
+    bytes[i + 2] = blue;
+    bytes[i + 3] = 255;
+  }
+  return bytes;
+}
+
+void _place(StashFrame frame, int col, int row, int w, int h, Uint8List rgba) {
+  for (var y = 1; y < h * 28; y++) {
+    for (var x = 1; x < w * 28; x++) {
+      final k = 4 * ((135 + row * 28 + y) * _width + 18 + col * 28 + x);
+      frame.bgra[k] = rgba[2];
+      frame.bgra[k + 1] = rgba[1];
+      frame.bgra[k + 2] = rgba[0];
+    }
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'vendor and Ritual offers use distinct rectangular grids and ignore the footer',
+    () async {
+      for (final (tab, inset, top, rows) in const [
+        (StashTab.vendor, 691, 294, 11),
+        (StashTab.favours, 696, 285, 10),
+      ]) {
+        for (final width in [1024, 1344]) {
+          final left = width - inset;
+          final bytes = Uint8List(4 * width * _height);
+          for (var y = 0; y < rows * 56; y++) {
+            for (var x = 0; x < 672; x++) {
+              if (x % 56 != 0 && y % 56 != 0) continue;
+              final k = 4 * ((top + y) * width + left + x);
+              bytes.fillRange(k, k + 3, 24);
+            }
+          }
+          final icon = _icon(95, 150, 90);
+          final index = QuadIndex()..add('belt', icon, 2, 1, unique: true);
+          // The last real offer and the decoration directly below look alike.
+          for (var y = (rows - 1) * 56 + 1; y < (rows + 1) * 56; y++) {
+            for (var x = 561; x < 672; x++) {
+              final k = 4 * ((top + y) * width + left + x);
+              bytes[k] = 90;
+              bytes[k + 1] = 150;
+              bytes[k + 2] = 95;
+            }
+          }
+          final cap = StashCapture(StashFrame(bytes, width, _height), (
+            window: 1,
+            width: width * 2,
+            height: _height,
+          ));
+          expect(cap.tab, tab);
+          expect(cap.layout!.dx, left - 18);
+          expect(cap.layout!.dy, top - 135);
+          final result = await cap.read(index: index);
+          expect(result.read.counts, {'belt': 1});
+          expect(result.read.positions['belt']!.single, (
+            slot: rows * 12 - 2,
+            width: 2,
+            height: 1,
+          ));
+        }
+      }
+    },
+  );
+  test(
+    'shared art needs both unique corners and consumes the entire offer',
+    () {
+      final icon = _icon(112, 137, 172);
+      final index = QuadIndex()
+        ..add('base', icon, 2, 3, base: true)
+        ..add('shield', icon, 2, 3, unique: true, markedOnly: true);
+      final frame = _frame(step: 56);
+      _place(frame, 0, 0, 4, 6, icon);
+      const layout = QuadLayout(0, 0, tab: StashTab.favours);
+      void corner(int x, int y) {
+        for (var j = 0; j < 10; j++) {
+          for (var i = 0; i < 10; i++) {
+            final k = 4 * ((135 + y + j) * _width + 18 + x + i);
+            frame.bgra.setRange(k, k + 3, [10, 50, 145]);
+          }
+        }
+      }
+
+      expect(index.read(frame, layout: layout)!.counts, isEmpty);
+      corner(0, 0);
+      // Bronze detail inside the shield is not the true bottom right.
+      corner(46, 46);
+      corner(102, 158);
+      final result = index.read(frame, layout: layout)!;
+      expect(result.counts, {'shield': 1});
+      expect(result.positions['shield']!.single, (
+        slot: 0,
+        width: 2,
+        height: 3,
+      ));
+      expect(result.pending, isEmpty);
+      expect(
+        index
+            .read(frame, layout: const QuadLayout(0, 0, tab: StashTab.regular))!
+            .counts,
+        isEmpty,
+      );
+      final unknown = QuadIndex()..add('base', icon, 2, 3, base: true);
+      final review = unknown.read(frame, layout: layout)!;
+      expect(review.counts, isEmpty);
+      expect(review.pending.first.slot, 0);
+    },
+  );
+  test('distinguishes empty regular and Quad grids', () async {
+    final index = QuadIndex();
+    expect(index.read(_frame(step: 56))!.counts, isEmpty);
+    expect(index.read(_frame())!.counts, isEmpty);
+    expect(index.read(StashFrame(Uint8List(1), 944, 1151)), isNull);
+    const viewport = (window: 1, width: 2048, height: _height);
+    expect(QuadLayout.detect(_frame(step: 56))?.cells, 12);
+    final scan = await StashCapture(_frame(), viewport).read(index: index);
+    expect(scan.tab, StashTab.quad);
+    expect(scan.read.counts, isEmpty);
+  });
+  test('folder shifts the board without changing cell size', () {
+    for (final step in [28, 56]) {
+      final frame = _frame(step: step);
+      final icon = _icon(95, 150, 90);
+      final index = QuadIndex()..add('belt', icon, 2, 1, unique: true);
+      final z = step ~/ 28;
+      _place(frame, 24 - 2 * z, 24 - z, 2 * z, z, icon);
+      final offset = 38 * _width * 4;
+      frame.bgra.setRange(offset, frame.bgra.length, frame.bgra);
+      final cap = StashCapture(frame, (
+        window: 1,
+        width: 2048,
+        height: _height,
+      ));
+      expect(cap.tab, step == 28 ? StashTab.quad : StashTab.regular);
+      expect(cap.layout!.dy, closeTo(38, 1));
+      final result = index.read(frame)!;
+      expect(result.positions['belt'], [
+        (slot: cap.tab.capacity - 2, width: 2, height: 1),
+      ]);
+    }
+  });
+  test(
+    'Quad sends 75–82% unique matches for review and skips weaker ones',
+    () {
+      final index = QuadIndex()
+        ..add('unique', _icon(200, 200, 200), 1, 1, unique: true);
+      final frame = _frame();
+      _place(frame, 0, 0, 1, 1, _icon(95, 95, 95));
+      _place(frame, 1, 0, 1, 1, _icon(86, 86, 86));
+      _place(frame, 2, 0, 1, 1, _icon(200, 200, 200));
+      final read = index.read(frame)!;
+      expect(read.counts, {'unique': 1});
+      expect(read.pending.single.slot, 0);
+    },
+  );
+  test(
+    'two socket rings do not hide the visible art of a belt on a shifted grid',
+    () {
+      final frame = _frame();
+      final icon = _icon(66, 120, 80);
+      final index = QuadIndex()..add('belt', icon, 2, 1, unique: true);
+      _place(frame, 0, 8, 2, 1, icon);
+      for (final cx in [14, 42]) {
+        for (var y = -10; y <= 10; y++) {
+          for (var x = -10; x <= 10; x++) {
+            final r = x * x + y * y;
+            if (r > 100) continue;
+            final start = 4 * ((135 + 8 * 28 + 14 + y) * _width + 18 + cx + x);
+            frame.bgra.fillRange(start, start + 3, r <= 56 ? 5 : 170);
+          }
+        }
+      }
+      final shifted = Uint8List(frame.bgra.length);
+      shifted.setRange(0, shifted.length - 8, frame.bgra, 8);
+      final moved = StashFrame(shifted, _width, _height);
+      final layout = QuadLayout.detect(moved)!;
+      expect(layout.dx, closeTo(-2, 1));
+      expect(index.read(moved)!.counts, {'belt': 1});
+    },
+  );
+  test(
+    'count adjacent multi-slot uniques once each and ignore equipment bases',
+    () {
+      final frame = _frame();
+      final body = _icon(172, 50, 58), base = _icon(46, 189, 90);
+      final index = QuadIndex()
+        ..add('body', body, 2, 3, unique: true)
+        ..add('rare-base', base, 2, 2, base: true);
+      _place(frame, 0, 0, 2, 3, body);
+      _place(frame, 2, 0, 2, 2, base);
+      _place(frame, 22, 21, 2, 3, body);
+      final read = index.read(frame)!;
+      expect(read.counts, {'body': 2});
+      expect(read.positions['body'], [
+        (slot: 0, width: 2, height: 3),
+        (slot: 526, width: 2, height: 3),
+      ]);
+      expect(read.pending, isEmpty);
+    },
+  );
+  test(
+    'ambiguous artwork in the last slot persists without being priced twice',
+    () {
+      final frame = _frame();
+      final icon = _icon(120, 90, 150);
+      final index = QuadIndex()
+        ..add('one', icon, 1, 1, unique: true)
+        ..add('two', icon, 1, 1, unique: true);
+      _place(frame, 23, 23, 1, 1, icon);
+      final read = index.read(frame)!;
+      expect(read.counts, isEmpty);
+      expect(read.pending.single.slot, 575);
+      final dir = Directory.systemTemp.createTempSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/quad.json');
+      StashSnapshot(DateTime.now(), read).save(file);
+      expect(StashSnapshot.load(file), isNull);
+      final snapshot = StashSnapshot.load(file, tab: StashTab.quad)!;
+      expect(
+        snapshot
+            .correct('two', 1, slot: snapshot.read.pending.single)
+            .read
+            .counts,
+        {'two': 1},
+      );
+    },
+  );
+  test(
+    'catalog separates ordinary bases, unique gear and exchange items',
+    () async {
+      final exchange = TradeAssets.fromJson(
+        File('assets/artwork/trade.json').readAsStringSync(),
+      );
+      final all = await quadCatalog(exchange);
+      final unique = all.all.firstWhere(
+        (e) => e.en.toLowerCase() == 'the auspex',
+      );
+      expect(unique.group, 'UniqueArmours');
+      expect(unique.uniqueBase, 'exquisite vest');
+      expect(
+        all.byId('unique:Gloves:caged mammoth:titan mitts')?.group,
+        'UniqueArmours',
+      );
+      expect(
+        all.byId('unique:Crest_Shields:alkem eira:blazon crest shield')?.group,
+        'UniqueArmours',
+      );
+      // Flax and Sekhema sandals (including Runeforged) share the same art.
+      // All four must resolve to one exclusion, regardless of index order.
+      final sandals = all.all.where(
+        (e) => e.asset.endsWith(
+          'f9aa1bf9b46813dace0f783f639c5878ca1452ab87928390305faf1c8a20323b.webp',
+        ),
+      );
+      expect(sandals.single.group, 'Base');
+      expect(
+        all.all.where(
+          (e) => e.asset == exchange.byId('preserved-jawbone')!.asset,
+        ),
+        hasLength(1),
+      );
+      expect(exchange.byId(unique.id), isNull);
+      const belt = 'unique:Belts:mageblood:utility belt';
+      const charm = 'unique:Charms:mageblood:utility belt';
+      final mageblood = all.all.singleWhere(
+        (a) => a.en.toLowerCase() == 'mageblood',
+      );
+      expect(mageblood.id, belt);
+      expect(mageblood.group, 'UniqueAccessories');
+      expect(all.byId(charm), same(mageblood));
+
+      // Old scans listed a single belt twice, once per category.
+      final folder = Directory.systemTemp.createTempSync();
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final file = File('${folder.path}/quad.json');
+      file.writeAsStringSync(
+        jsonEncode({
+          'time': DateTime.now().toIso8601String(),
+          'counts': {charm: 1},
+          'pending': [
+            {
+              'slot': 341,
+              'count': 1,
+              'candidates': [belt, charm],
+            },
+            {
+              'slot': 342,
+              'count': null,
+              'candidates': [belt, charm],
+            },
+            {
+              'slot': 343,
+              'count': 1,
+              'candidates': [belt, charm, unique.id],
+            },
+          ],
+        }),
+      );
+      StashSnapshot restore() => StashSnapshot.load(
+        file,
+        tab: StashTab.quad,
+        canonical: (id) => all.byId(id)?.id ?? id,
+      )!;
+      final fixed = restore();
+      expect(fixed.read.counts, {belt: 2});
+      expect(fixed.read.pending.first.candidates, [belt]);
+      expect(fixed.read.pending.last.candidates, [belt, unique.id]);
+      fixed.save(file);
+      expect(restore().read.counts, {belt: 2});
+    },
+  );
+  test(
+    'one cached request per group, clean matching base only, no rare lookup',
+    () async {
+      final dir = Directory.systemTemp.createTempSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final calls = <Uri>[];
+      final market = Ninja(
+        MarketCache((url, {body, etag}) async {
+          calls.add(url);
+          final isGear = url.queryParameters['type'] == 'UniqueArmours';
+          return Reply({
+            'core': {'primary': 'divine'},
+            'lines': isGear
+                ? [
+                    {
+                      'name': 'The Auspex',
+                      'baseType': 'Runemastered Exquisite Vest',
+                      'primaryValue': 99,
+                    },
+                    {
+                      'name': 'The Auspex',
+                      'baseType': 'Exquisite Vest',
+                      'primaryValue': 2,
+                    },
+                    {
+                      'name': 'The Auspex',
+                      'baseType': 'Exquisite Vest',
+                      'corrupted': true,
+                      'primaryValue': 30,
+                    },
+                    {
+                      'name': 'No price',
+                      'baseType': 'Other',
+                      'primaryValue': 8,
+                    },
+                  ]
+                : [
+                    {'id': 'exalted', 'primaryValue': .005},
+                  ],
+          });
+        }, directory: dir),
+      );
+      const items = [
+        TradeAsset(
+          'u',
+          'The Auspex',
+          '',
+          '',
+          'UniqueArmours',
+          uniqueBase: 'exquisite vest',
+        ),
+        TradeAsset(
+          'v',
+          'No price',
+          '',
+          '',
+          'UniqueArmours',
+          uniqueBase: 'unknown',
+        ),
+        TradeAsset('base', 'Rare', '', '', 'Base'),
+        TradeAsset('exalted', 'Exalted Orb', '', '', 'Currency'),
+      ];
+      for (var i = 0; i < 2; i++) {
+        final quotes = await market.rewards(items, 'League');
+        expect(quotes.keys, unorderedEquals(['u', 'exalted']));
+        expect(quotes['u']!.value, 2);
+        expect(quotes['exalted']!.value, .005);
+      }
+      expect(
+        calls.map((url) => url.path),
+        unorderedEquals([
+          '/poe2/api/economy/exchange/current/overview',
+          '/poe2/api/economy/stash/current/item/overview',
+        ]),
+      );
+    },
+  );
+}

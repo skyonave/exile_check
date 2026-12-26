@@ -44,6 +44,7 @@ class Criterion {
   final bool unique;
   // Trade skill filters all require a level in the clipboard.
   bool get informational => id == 'skill' && value == null;
+  bool get sockets => id == 'rune_sockets' || id == 'gem_sockets';
   int copies = 1;
   bool get legacy => line != null && isLegacy(line!.text);
   static final _legacyPattern = RegExp(
@@ -191,6 +192,13 @@ class Criterion {
           'Item level must be an integer from 1 to 100',
         );
       }
+      if (id == 'gem_level' && (n < 1 || n % 1 != 0)) {
+        throw const MarketError(
+          'Уровень камня должен быть целым и положительным',
+          null,
+          'Gem level must be a positive integer',
+        );
+      }
       result[entry.key] = n;
     }
     if (result.length == 2 && result['min'] > result['max']) {
@@ -208,7 +216,35 @@ class Criterion {
     caseSensitive: false,
   );
   static bool isRecovery(String text) => _recovery.hasMatch(text);
+  static List<Criterion> _gem(PoeItem item) {
+    final result = <Criterion>[];
+    for (final field in [Field.level, Field.quality, Field.sockets]) {
+      final p = item.fields(field).firstOrNull;
+      if (p == null) continue;
+      final value = field == Field.sockets
+          ? item.sockets.length
+          : p.values.firstOrNull;
+      if (value == null) continue;
+      final id = switch (field) {
+        Field.level => 'gem_level',
+        Field.sockets => 'gem_sockets',
+        _ => 'quality',
+      };
+      final filter = Criterion(
+        p.label,
+        id,
+        value: value,
+        property: p,
+        group: field == Field.quality ? 'type_filters' : 'misc_filters',
+      )..enabled = value > 0;
+      filter.scale = null;
+      result.add(filter);
+    }
+    return result;
+  }
+
   static List<Criterion> from(PoeItem item) {
+    if (item.isGem) return _gem(item);
     final result = <Criterion>[];
     final unique = item.rarity == Rarity.unique;
     final quality = QualityPreview(item);
@@ -663,18 +699,21 @@ Json buildQuery(
     target[id] = value;
   }
 
-  if (const {
+  final equipment = const {
     Rarity.rare,
     Rarity.unique,
     Rarity.magic,
     Rarity.normal,
-  }.contains(item.rarity)) {
+  }.contains(item.rarity);
+  if (equipment) {
     add('type_filters', 'rarity', {'option': item.rarity.name});
     if (identification != Identification.any) {
       add('misc_filters', 'identified', {
         'option': (identification == Identification.identified).toString(),
       });
     }
+  }
+  if (item.isGem || equipment) {
     final status = corruption ?? Corruption.of(item);
     if (status != Corruption.any) {
       add('misc_filters', 'corrupted', {

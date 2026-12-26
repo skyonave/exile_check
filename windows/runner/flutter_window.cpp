@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 #include "startup_notice.h"
+#include "expedition_overlay.h"
 
 #include <optional>
 
@@ -31,6 +32,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterStartupNotice(flutter_controller_->engine()->messenger());
+  RegisterGameOverlays(flutter_controller_->engine()->messenger(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -46,6 +48,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  ClearGameOverlays();
   flutter_controller_.reset();
 
   Win32Window::OnDestroy();

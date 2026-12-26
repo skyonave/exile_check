@@ -22,6 +22,7 @@ final class PriceCheck {
   static final trade = Uri.https('pathofexile2.com', '/trade');
   bool get exchange =>
       item.rarity == Rarity.currency ||
+      item.isLineage ||
       (asset != null &&
           item.rarity != Rarity.unique &&
           asset!.group != 'Waystones') ||
@@ -39,28 +40,11 @@ final class PriceCheck {
   String? get category => categoryFor(itemSection(item.itemClass));
   String? categoryFor(String? section) {
     if (exchange && asset != null) return asset!.ninjaGroup;
+    if (item.isLineage) return 'LineageSupportGems';
     if (match?.ninjaCategory case final category?) return category;
     if (item.rarity == Rarity.unique) {
       if (match != null && match?.uniqueName == null) return null;
-      return switch (section) {
-        'Body_Armours' ||
-        'Boots' ||
-        'Gloves' ||
-        'Helmets' ||
-        'Shields' ||
-        'Foci' ||
-        'Bucklers' ||
-        'Tower_Shields' ||
-        'Targes' => 'UniqueArmours',
-        'Rings' || 'Belts' || 'Amulets' || 'Quivers' => 'UniqueAccessories',
-        'Charms' => 'UniqueCharms',
-        'Life_Flasks' || 'Mana_Flasks' => 'UniqueFlasks',
-        'Jewels' => 'UniqueJewels',
-        'Tablet' => 'UniqueTablets',
-        'Relics' => 'UniqueSanctumRelics',
-        null => null,
-        _ => 'UniqueWeapons',
-      };
+      return uniqueCategory(section);
     }
     if (!exchange) return null;
     return switch (section) {
@@ -95,3 +79,24 @@ final class PriceCheck {
     });
   }
 }
+
+String? uniqueCategory(String? section) => switch (section) {
+  'Body_Armours' ||
+  'Boots' ||
+  'Gloves' ||
+  'Helmets' ||
+  'Shields' ||
+  'Foci' ||
+  'Bucklers' ||
+  'Tower_Shields' ||
+  'Crest_Shields' ||
+  'Targes' => 'UniqueArmours',
+  'Rings' || 'Belts' || 'Amulets' || 'Quivers' => 'UniqueAccessories',
+  'Charms' => 'UniqueCharms',
+  'Life_Flasks' || 'Mana_Flasks' => 'UniqueFlasks',
+  'Jewels' => 'UniqueJewels',
+  'Tablet' => 'UniqueTablets',
+  'Relics' => 'UniqueSanctumRelics',
+  null => null,
+  _ => 'UniqueWeapons',
+};

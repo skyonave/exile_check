@@ -24,6 +24,7 @@ const artworkCategories = {
   'Shields': ['Щиты'],
   'Targes': ['Тарджеты'],
   'Tower_Shields': ['Ростовые щиты'],
+  'Crest_Shields': ['Гербовые щиты'],
   'Bucklers': ['Баклеры'],
   'Foci': ['Фокусы', 'Фокусы силы'],
   'Gloves': ['Перчатки'],
@@ -54,9 +55,16 @@ const artworkCategories = {
   'Skill_Gems': [
     'Камни умений',
     'Active Skill Gems',
+    'Spirit Gems',
+    'Камни духа',
     'Необработанные камни умений',
   ],
-  'Support_Gems': ['Камни поддержки', 'Support Skill Gems'],
+  'Support_Gems': [
+    'Камни поддержки',
+    'Support Skill Gems',
+    'Lineage Support Gems',
+    'Династические камни поддержки',
+  ],
   'Waystones': ['Путевые камни'],
   'Tablet': ['Плитки', 'Precursor Tablets'],
 };

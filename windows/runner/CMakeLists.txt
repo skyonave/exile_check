@@ -13,7 +13,14 @@ set_property(TARGET exile_apply PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<
 # work.
 #
 # Any new source files that you add to the application should be added here.
+# C++/WinRT needs standard exception support, separate from Flutter headers.
+add_library(expedition_scan OBJECT expedition_scan.cpp expedition_capture.cpp)
+target_compile_features(expedition_scan PRIVATE cxx_std_20)
+target_compile_options(expedition_scan PRIVATE /W4 /WX /EHsc)
+target_compile_definitions(expedition_scan PRIVATE NOMINMAX)
 add_executable(${BINARY_NAME} WIN32
+  $<TARGET_OBJECTS:expedition_scan>
+  "expedition_overlay.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "startup_notice.cpp"
@@ -27,6 +34,9 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+# ExileScan is exported for Dart FFI. Keep the linker's .lib and .exp out
+# of the portable bundle, which is also consumed by the in-app updater.
+set_target_properties(${BINARY_NAME} PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/imports")
 add_dependencies(${BINARY_NAME} exile_apply)
 
 # Add preprocessor definitions for the build version.
@@ -42,7 +52,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shcore.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shcore.lib" "windowsapp.lib" "d3d11.lib" "dxgi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
