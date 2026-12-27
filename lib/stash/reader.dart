@@ -17,6 +17,18 @@ class StashFrame {
   int _index(int x, int y) =>
       4 * (((y + .5) * scale).floor() * width + ((x + .5) * scale).floor());
 
+  // Sample at pixel centres without rounding first to the reference grid
+  // and again to the screen. A one-pixel error matters for small Quad icons.
+  int channel(double x, double y, int c) {
+    final ix = x.floor(), iy = y.floor();
+    final k = (iy * width + ix) * 4 + 2 - c;
+    final dx = x - ix, dy = y - iy;
+    final next = k + width * 4;
+    final top = bgra[k] + dx * (bgra[k + 4] - bgra[k]);
+    final bottom = bgra[next] + dx * (bgra[next + 4] - bgra[next]);
+    return (top + dy * (bottom - top)).round();
+  }
+
   Uint8List patch(
     num x,
     num y, {
@@ -130,26 +142,32 @@ typedef StashRead = ({
 
 extension ReadStash on StashFrame {
   Uint8List slotIcon(int x, int y, int w, int h) => _signature((i, j, c) {
-    final k = _index(
-      x + ((i - 15.5) * w / 32).floor(),
-      y + ((j - 15.5) * h / 32).floor(),
+    final v = channel(
+      (x + (i - 15.5) * w / 32) * scale - .5,
+      (y + (j - 15.5) * h / 32) * scale - .5,
+      c,
     );
-    return math.max(0, bgra[k + 2 - c] - (c == 2 ? 23 : 5));
+    return math.max(0, v - (c == 2 ? 23 : 5));
   });
 
   // Dark blue background distinguishes occupied cells from ghost icons.
   bool _occupied(int x, int y, int size) {
     final r = size ~/ 2 - 1;
-    var count = 0, lit = 0;
+    var count = 0, lit = 0, blue = 0;
     for (var j = -r; j <= r; j += 2) {
       for (var i = -r; i <= r; i += 2) {
         final k = _index(x + i, y + j);
         final v = math.max(bgra[k + 1], bgra[k + 2]);
         if (v > 90) lit++;
         if (v < 25 && bgra[k] > v + 10) count++;
+        if (v < 35 && bgra[k] > v + 6) blue++;
       }
     }
-    return lit >= 4 && (count >= 60 || (count >= 24 && lit >= 60));
+    // Large, bright orbs can cover all but the corners of the blue backing.
+    return lit >= 4 &&
+        (count >= 60 ||
+            (count >= 24 && lit >= 60) ||
+            (blue >= 32 && lit >= 140));
   }
 
   // Match long horizontal ridges, including the ones around empty sockets.
@@ -257,13 +275,21 @@ extension ReadStash on StashFrame {
                   for (final entry in matches.entries)
                     if (score - entry.value < .04) entry.key,
                 ]..sort((a, b) => matches[b]!.compareTo(matches[a]!))));
+      // Accept slightly softer free-slot icons only with a clear runner-up gap.
+      final threshold = switch (fixed) {
+        'mirror' => .92,
+        null
+            when id != 'mirror' &&
+                matches.entries.every(
+                  (e) => e.key == id || score - e.value >= .07,
+                ) =>
+          .90,
+        null => .92,
+        _ when tab == StashTab.currency => .86,
+        _ => .75,
+      };
       if (id == null ||
-          score <
-              (fixed == null
-                  ? .92
-                  : tab == StashTab.currency
-                  ? .86
-                  : .75) ||
+          score < threshold ||
           candidates.length != 1 ||
           n == null) {
         pending.add((

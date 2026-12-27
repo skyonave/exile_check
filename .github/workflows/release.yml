@@ -45,7 +45,18 @@ jobs:
           foreach ($file in @('data/app.so', 'exile_check.exe', 'exile_apply.exe')) {
             if (!(Test-Path "$out/$file")) { throw "Missing $file" }
           }
-          Compress-Archive -Path "$out/*" -DestinationPath build/exile-check-win64.zip
+          # Flutter tests can leave an empty native_assets.json at the root.
+          # Older updaters reject it. Keep the real manifest under data/.
+          $files = Get-ChildItem -LiteralPath $out
+          $manifest = $files | Where-Object Name -eq 'native_assets.json'
+          if ($manifest) {
+            $metadata = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+            if ($null -eq $metadata.'native-assets' -or @($metadata.'native-assets'.PSObject.Properties).Count -ne 0) {
+              throw 'Unexpected native assets in the root manifest'
+            }
+            $files = $files | Where-Object Name -ne 'native_assets.json'
+          }
+          Compress-Archive -LiteralPath $files.FullName -DestinationPath build/exile-check-win64.zip
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (!(Test-Path $compiler)) {
             choco install innosetup -y --no-progress

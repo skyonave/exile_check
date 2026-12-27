@@ -129,21 +129,32 @@ void _auditLinks(String lang, List<Json> entries, StatIndex index) {
     }
     final text = (entry['text'] as String).replaceFirst(tradeLocalSuffix, '');
     final sample = text.replaceAll('#', '23(21-37)');
+    final allocation = id.startsWith('enchant.stat_2954116742|');
     final boundary = ru ? ' могут быть' : ' can be';
-    for (final value in [
-      '$sample()',
-      '$sample(...) — ${ru ? "Неизменяемое значение" : "Unscalable Value"}',
+    final name = allocation
+        ? (ru ? 'Мания величия' : 'Megalomaniac')
+        : 'Sample';
+    for (final block in [
+      '{ $header }\n$sample()',
+      '{ $header }\n$sample(...) — ${ru ? "Неизменяемое значение" : "Unscalable Value"}',
       if (sample.contains(boundary))
-        sample.replaceFirst(boundary, '(…)\n${boundary.trim()}'),
+        '{ $header }\n${sample.replaceFirst(boundary, '(…)\n${boundary.trim()}')}',
+      // Exercise plain copy and shared unique headings without fixing
+      // the source manually before constructing the Trade request.
+      if (allocation) sample,
+      if (allocation) "{ ${headers['explicit']} }\n$sample()",
     ]) {
       total++;
       try {
         final item = const ItemParser().tryParse(
-          'Item Class: Jewels\nRarity: Unique\nSample\nDiamond\n--------\n{ $header }\n$value',
+          'Item Class: Jewels\nRarity: Unique\n$name\nDiamond\n--------\n$block',
         )!;
         final f = Criterion.from(
           item,
         ).singleWhere((f) => f.line != null && !f.pseudo)..enabled = true;
+        if (allocation && (f.id != source || f.sourceChoices.isNotEmpty)) {
+          throw StateError('wrong passive source');
+        }
         if (f.id != source) f.setSource(ModSource.values.byName(source), true);
         Json query() => buildQuery(item, 'Diamond', [f], index);
         Json body;

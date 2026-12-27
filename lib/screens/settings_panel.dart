@@ -4,6 +4,7 @@ import '../services/shortcut.dart';
 import '../services/update_controller.dart';
 import '../services/release_updates.dart';
 import '../expedition/expedition.dart';
+import '../expedition/ocr.dart';
 import 'desktop.dart';
 import 'ui.dart';
 import 'update_button.dart';
@@ -311,8 +312,8 @@ class SettingsPanel extends StatelessWidget {
                     'No game image. Try borderless windowed mode',
                   ),
                   ExpeditionStatus.noOcr => t(
-                    'Установи распознавание текста RU или EN в Windows',
-                    'Install Russian or English OCR in Windows',
+                    'Нет распознавания текста на русском или английском',
+                    'Russian and English text recognition unavailable',
                   ),
                   ExpeditionStatus.error => t(
                     'Ошибка сканирования. Повторяю…',
@@ -408,6 +409,7 @@ class SettingsPanel extends StatelessWidget {
                               ],
                             ),
                           ),
+                          if (on) OcrControls(expedition),
                           row(
                             t('Цены в игре', 'Display prices in'),
                             currencyPicker(
@@ -496,6 +498,93 @@ class SettingsPanel extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class OcrControls extends StatelessWidget {
+  const OcrControls(this.expedition, {super.key});
+  final Expedition expedition;
+
+  @override
+  Widget build(BuildContext context) {
+    final ocr = expedition.ocr;
+    final t = context.tr;
+    return ListenableBuilder(
+      listenable: ocr,
+      builder: (context, _) {
+        final missing = OcrLanguage.values.where(ocr.missing);
+        final busy = ocr.installing;
+        if (missing.isEmpty && ocr.result == null) {
+          return const SizedBox.shrink();
+        }
+        final label = busy != null
+            ? t('Установка OCR ${busy.label}…', 'Installing OCR ${busy.label}…')
+            : switch (ocr.result) {
+                OcrResult.installed => t('OCR работает', 'OCR ready'),
+                OcrResult.cancelled => t(
+                  'Установка OCR отменена',
+                  'OCR installation cancelled',
+                ),
+                OcrResult.restart => t(
+                  'Для OCR перезагрузи Windows',
+                  'Restart Windows to enable OCR',
+                ),
+                OcrResult.failed => t(
+                  'Ошибка OCR · проверь Центр обновления Windows',
+                  'OCR failed · check Windows Update',
+                ),
+                null => t(
+                  'Экспедиция · OCR Windows',
+                  'Expedition · Windows OCR',
+                ),
+              };
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              if (busy != null) ...[
+                const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: _teal,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: ocr.result == OcrResult.failed
+                        ? const Color(0xffffa38b)
+                        : _teal,
+                  ),
+                ),
+              ),
+              if (busy == null && ocr.result != OcrResult.restart)
+                for (final language in missing)
+                  DeskButton(
+                    Text(
+                      t(
+                        'Установить ${language.label}',
+                        'Install ${language.label}',
+                      ),
+                      style: const TextStyle(color: _gold),
+                    ),
+                    () => expedition.installOcr(language),
+                    key: ValueKey('install-ocr-${language.name}'),
+                    tip: t(
+                      'Распознавание текста через Центр обновления Windows. Потребуется подтверждение администратора.',
+                      'Install text recognition through Windows Update. Requires administrator approval.',
+                    ),
+                  ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

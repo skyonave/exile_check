@@ -21,6 +21,7 @@ final class PriceCheck {
   Uri get database => Uri.https('poe2db.tw', '/ru/${match?.page ?? ''}');
   static final trade = Uri.https('pathofexile2.com', '/trade');
   bool get exchange =>
+      item.isWombgift ||
       item.rarity == Rarity.currency ||
       item.isLineage ||
       (asset != null &&
@@ -36,10 +37,12 @@ final class PriceCheck {
           }.contains(itemSection(item.itemClass)) &&
           item.rarity != Rarity.unique;
 
-  bool get ninjaOnly => exchange;
+  // Wombgifts have both a Breach exchange quote and levelled Trade listings.
+  bool get ninjaOnly => exchange && !item.isWombgift;
   String? get category => categoryFor(itemSection(item.itemClass));
   String? categoryFor(String? section) {
     if (exchange && asset != null) return asset!.ninjaGroup;
+    if (item.isWombgift) return 'Breach';
     if (item.isLineage) return 'LineageSupportGems';
     if (match?.ninjaCategory case final category?) return category;
     if (item.rarity == Rarity.unique) {

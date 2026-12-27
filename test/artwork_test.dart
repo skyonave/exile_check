@@ -70,6 +70,46 @@ void main() {
     },
   );
 
+  test('tablet bases are available offline in both languages', () async {
+    final service = PoeArtwork.withPages(
+      (_) async => fail('unexpected network request'),
+      store: ArtworkStore(scratch(), bundled: bundled.absolute),
+    );
+    for (final (header, expected) in [
+      (
+        'Item Class: Tablets\nRarity: Magic\nFine Ritual Tablet of Light',
+        [
+          'abyss',
+          'breach',
+          'delirium',
+          'expedition',
+          'irradiated',
+          'temple',
+          'overseer',
+          'ritual',
+        ].map((s) => '$s tablet'),
+      ),
+      (
+        'Класс предмета: Плитки\nРедкость: Волшебный\nСияющая Плитка Смотрителя',
+        [
+          'плитка бездны',
+          'плитка разлома',
+          'плитка делириума',
+          'плитка экспедиции',
+          'зараженная плитка',
+          'плитка храма',
+          'плитка смотрителя',
+          'плитка ритуала',
+        ],
+      ),
+    ]) {
+      final item = const ItemParser().tryParse(
+        '$header\n--------\n10 uses remaining',
+      )!;
+      expect(await service.localBases(item), unorderedEquals(expected));
+    }
+  });
+
   test('Trade IDs have local icons and both language aliases', () async {
     final index = TradeAssets.fromJson(
       File('assets/artwork/trade.json').readAsStringSync(),

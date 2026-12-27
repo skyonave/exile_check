@@ -426,7 +426,7 @@ class Trade {
         return parsed;
       }
     }
-    final group = tradeCategory(item)?.split('.').first;
+    final group = item.isTablet ? 'map' : tradeCategory(item)?.split('.').first;
     final types = (await _entries(
       host,
       'items',

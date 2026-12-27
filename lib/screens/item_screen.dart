@@ -111,6 +111,7 @@ class ItemScreenState extends State<ItemScreen> {
   Timer? _hover;
   bool _exactBase = false;
   bool get _baseItem =>
+      widget.check?.item.isWombgift == true ||
       widget.check?.item.rarity == Rarity.normal ||
       widget.check?.item.rarity == Rarity.magic;
   late Corruption _corruption;
@@ -124,6 +125,7 @@ class ItemScreenState extends State<ItemScreen> {
       !widget.recording &&
       (_unique ||
           widget.check!.item.isGem ||
+          widget.check!.item.isTablet ||
           (_baseItem && _exactBase) ||
           _count > 0 ||
           _identification == Identification.unidentified);
@@ -164,9 +166,9 @@ class ItemScreenState extends State<ItemScreen> {
         ? Identification.unidentified
         : Identification.identified;
     final category = tradeCategory(check.item) ?? '';
-    _exactBase = _baseItem || category.isEmpty;
-    _filters = check.exchange ? [] : Criterion.from(check.item);
-    if (_baseItem) {
+    _exactBase = _baseItem || check.item.isTablet || category.isEmpty;
+    _filters = check.ninjaOnly ? [] : Criterion.from(check.item);
+    if (_baseItem && !check.item.isTablet) {
       _filters.where((f) => f.id == 'ilvl').firstOrNull?.enabled = true;
     }
     if (check.item.rarity == Rarity.normal && check.item.sockets.isNotEmpty) {
@@ -1274,7 +1276,7 @@ class ItemScreenState extends State<ItemScreen> {
           _identification != Identification.unidentified &&
           !item.flags.contains(ItemFlag.unidentified))
         QuoteStrip(_quote!, 1, key: ObjectKey(_quote)),
-      _filterBar(item),
+      if (!item.isWombgift) _filterBar(item),
       if (_hiddenName) _uniquePicker(),
       if (!_choosing)
         Expanded(

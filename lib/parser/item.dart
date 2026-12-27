@@ -137,6 +137,14 @@ final class PoeItem {
   final List<String> otherLines;
 
   bool get isGem => rarity == Rarity.gem;
+  bool get isWombgift {
+    final category = itemClass.toLowerCase();
+    if (category == 'wombgifts' || category == 'дары утробы') return true;
+    if (rarity != Rarity.currency) return false;
+    final name = title.toLowerCase();
+    return name.endsWith(' wombgift') || name.endsWith(' дар утробы');
+  }
+
   bool get isLineage =>
       isGem &&
       otherLines.any(

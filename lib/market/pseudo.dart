@@ -75,6 +75,9 @@ Iterable<String> _totalsFor(String template) sync* {
 }
 
 bool contributesToPseudo(String description, Set<String> selected) {
+  if (selected.contains(_usesId) && _remaining.hasMatch(description)) {
+    return true;
+  }
   if (!selected.any((s) => s.startsWith('pseudo.'))) return false;
   final line = parseModifier(null, [description]).lines.single;
   return line.rolls.length == 1 &&

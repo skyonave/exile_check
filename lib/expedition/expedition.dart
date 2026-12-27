@@ -4,6 +4,7 @@ import '../catalog/trade_assets.dart';
 import '../market/ninja.dart';
 import '../services/diagnostics.dart';
 import 'scanner.dart';
+import 'ocr.dart';
 import 'rewards.dart';
 
 enum ExpeditionStatus {
@@ -36,8 +37,11 @@ class Expedition extends ChangeNotifier {
     required this.clear,
     required this.league,
     this.log,
-  }) : _assets = assets;
+    OcrSetup? ocr,
+  }) : _assets = assets,
+       ocr = ocr ?? OcrSetup();
 
+  final OcrSetup ocr;
   final TradeAssets _assets;
   late final _reader = RewardReader(_assets);
   final Future<Scan?> Function(int previous) scan;
@@ -69,6 +73,7 @@ class Expedition extends ChangeNotifier {
 
   void configure(bool enabled, String unit) {
     if (_enabled == enabled && currency == unit) return;
+    if (enabled && !_enabled) unawaited(ocr.check());
     _enabled = enabled;
     currency = unit;
     _timer?.cancel();
@@ -77,6 +82,14 @@ class Expedition extends ChangeNotifier {
     _event(enabled ? 'enabled $unit' : 'off');
     notifyListeners();
     if (enabled) unawaited(_poll());
+  }
+
+  Future<void> installOcr(OcrLanguage language) async {
+    if (!await ocr.add(language) || !_enabled) return;
+    _timer?.cancel();
+    _reset();
+    _status(ExpeditionStatus.waiting);
+    unawaited(_poll());
   }
 
   void _reset({bool keepOverlay = false}) {
@@ -125,6 +138,7 @@ class Expedition extends ChangeNotifier {
           _status(ExpeditionStatus.waiting);
         }
       } else if (result.data != 'same') {
+        if (status == ExpeditionStatus.noOcr) unawaited(ocr.check());
         final page = parsePage(result, _reader);
         final previous = _page;
         _reset(
@@ -166,6 +180,7 @@ class Expedition extends ChangeNotifier {
       if (_revision == run) {
         _reset();
         _event('OCR unavailable');
+        ocr.unavailable();
         _status(ExpeditionStatus.noOcr);
       }
     } catch (error, stack) {
@@ -234,6 +249,7 @@ class Expedition extends ChangeNotifier {
   @override
   void dispose() {
     _enabled = false;
+    ocr.dispose();
     _timer?.cancel();
     _reset();
     super.dispose();

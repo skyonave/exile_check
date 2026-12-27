@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' as ui;
 
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/market/ninja.dart';
@@ -20,6 +20,21 @@ void main() {
   final assets = TradeAssets.fromJson(
     File('assets/artwork/trade.json').readAsStringSync(),
   );
+
+  List<Uint8List> decodeLabels(List<String> labels) {
+    final patches = List.generate(
+      labels.first.split(' ').length,
+      (_) => Uint8List(56 * 18),
+    );
+    for (final (y, line) in labels.indexed) {
+      for (final (slot, row) in line.split(' ').indexed) {
+        for (var x = 0; x < row.length; x++) {
+          patches[slot][y * 56 + x] = '.123456789abcdef'.indexOf(row[x]) * 17;
+        }
+      }
+    }
+    return patches;
+  }
 
   test('Full HD fragment counts ignore facets and include top-aligned digits', () {
     // Quantised stack labels from the 1080p Fragments tab. Each group
@@ -44,17 +59,94 @@ void main() {
       '..347...4788ac6.......32123563. ..............4798ac5..226dd1483.... ................',
       '..333...47679b7.....49a7665542. .............4b9a8551.6d99d5.2...... ................',
     ];
-    final patches = List.generate(3, (_) => Uint8List(56 * 18));
-    for (final (y, line) in labels.indexed) {
-      for (final (slot, row) in line.split(' ').indexed) {
-        for (var x = 0; x < row.length; x++) {
-          patches[slot][y * 56 + x] = '.123456789abcdef'.indexOf(row[x]) * 17;
-        }
-      }
-    }
+    final patches = decodeLabels(labels);
     expect(patches.map((p) => stackSize(p, fragments: true)), [2, 290, 3]);
+    expect(patches.map(stackSize), [2, 290, 3]);
     expect(StashTab.fragments.sockets[19].$3, 'head-of-the-king');
     expect(StashTab.fragments.dimensions(19), (112, 56));
+  });
+
+  test('Full HD labels distinguish bright rune art from real digits', () {
+    // Rune, compact essence and Orb of Annulment, sampled at 1080p.
+    final labels = decodeLabels(const [
+      '...................... ........................ ...............36982....',
+      '...........1.......... ..............552....... .............49dfffb4...',
+      '..........4466........ .............289962..... ............378998adb6..',
+      '.........554897653.... ...21........27adb6..... ...........124433238898.',
+      '.....8b5.289776777752. ..26658babc6.36adb4..... .....898751.1a7664143672',
+      '....7ef9..6876556678b9 ..46337aadf6.a98ab4..... ....5b73663.4f24631334..',
+      '......b9..47767656767a ..22..22.7e.1ed88a6...12 ....58..49936f..33763...',
+      '......a9..577658757865 ......32.88.afecab6...34 ....59...5b57e....a93...',
+      '......98..44554a767984 ......311a13fedeec82.143 .....7bd921227cfa..51...',
+      '......98.2455527776665 ....12..79.cfccffeb6..22 .......8fc.....8fe......',
+      '......a9..464434764589 .....2.1b41edabefffb41.. .....122bf5.456.df655...',
+      '......a9..25346676558b .....1.7b.4daabeffffb61. .....aa6af73bfa.af767...',
+      '......aa...23477665558 ....112a7.6a8bdefffeb757 ....5b74be43881.ef488...',
+      '......56...23366665434 .....17b..65addeffea658c ....3316d9154..5f82cc...',
+      '...........22356665433 .....1a8..53bebaefb647ac .....37a7.13.27b8.6ff4..',
+      '.........1321245664442 .....26..1468dedde9338bb .....574..22256415dffa..',
+      '.........143.145565443 ..23....6ac656bc7113558a ....355448963..38efffd6.',
+      '..........34..44455432 ....12469cc7333551.25544 ...189888aa73.2bffffdca4',
+    ]);
+    expect(stackSize(labels[0]), 1);
+    expect(stackSize(labels[1], compact: true), 7);
+    expect(stackSize(labels[2]), 55);
+  });
+
+  testWidgets('Full HD keeps Fracturing Orbs separate from Mirrors', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      const width = 900, height = 1080;
+      final pixels = Uint8List(width * height * 4);
+      final frame = StashFrame(pixels, width, height);
+      final icons = <String, Uint8List>{};
+      // Draw the three sockets independently of the scanner's slot table.
+      for (final (x, y, id) in const [
+        (355, 264, 'fracturing-orb'),
+        (319, 336, 'mirror'),
+        (427, 264, 'divine'),
+      ]) {
+        final codec = await ui.instantiateImageCodec(
+          File(assets.byId(id)!.asset).readAsBytesSync(),
+          targetWidth: 32,
+          targetHeight: 32,
+        );
+        final image = (await codec.getNextFrame()).image;
+        final data = await image.toByteData(
+          format: ui.ImageByteFormat.rawStraightRgba,
+        );
+        image.dispose();
+        codec.dispose();
+        final rgba = Uint8List.sublistView(data!);
+        icons[id] = iconSignature(rgba);
+        final cx = (x * frame.scale).round(), cy = (y * frame.scale).round();
+        for (var j = 0; j < 52; j++) {
+          for (var i = 0; i < 52; i++) {
+            final at = 4 * ((cy - 26 + j) * width + cx - 26 + i);
+            final src = 4 * ((j * 32 ~/ 52) * 32 + i * 32 ~/ 52);
+            final alpha = i < 17 && j < 18 ? 0 : rgba[src + 3];
+            for (var c = 0; c < 3; c++) {
+              pixels[at + c] =
+                  (rgba[src + 2 - c] * alpha +
+                      (c == 0 ? 30 : 5) * (255 - alpha)) ~/
+                  255;
+            }
+          }
+        }
+        // One mirror, eleven orbs in each of the other two sockets.
+        for (final dx in [-21, if (id != 'mirror') -15]) {
+          for (var j = 0; j < 10; j++) {
+            final at = 4 * ((cy - 21 + j) * width + cx + dx);
+            pixels.fillRange(at + (j == 1 ? 0 : 8), at + 16, 255);
+          }
+        }
+      }
+      final read = frame.read(icons);
+      expect(read?.counts, {'fracturing-orb': 11, 'mirror': 1, 'divine': 11});
+      expect(read?.positions['fracturing-orb']?.single.slot, 19);
+      expect(read?.positions['mirror']?.single.slot, 25);
+    });
   });
 
   test('fixed slots map to bundled trade assets', () {
@@ -367,7 +459,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('≈ 84'), findsOneWidget);
       expect(find.text('Уточнить ›'), findsOneWidget);
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
       await mouse.addPointer(location: Offset.zero);
       await mouse.moveTo(tester.getCenter(find.text('83').first));
       await tester.pump();

@@ -21,7 +21,8 @@ typedef _Section = List<_Artwork>;
 bool _equipmentBase(_Artwork row) =>
     row.unique == null &&
     row.url.path.startsWith(_root) &&
-    !row.url.path.startsWith('${_root}Currency/');
+    (!row.url.path.startsWith('${_root}Currency/') ||
+        row.url.path.startsWith('${_root}Currency/PrecursorTablets/'));
 
 String _normalize(String value) => keyOf(value.replaceAll(RegExp(r'\s+'), ' '));
 

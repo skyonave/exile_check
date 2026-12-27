@@ -222,6 +222,57 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
+  testWidgets('tablet starts with its base and no hidden stat restrictions', (
+    tester,
+  ) async {
+    await show(tester, 'tablet');
+    expect(find.text('Префиксы 2  ·  Суффиксы 2'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.requests.single, isEmpty);
+    expect(market.lastExact, isTrue);
+    await tester.tap(find.text('Точная база'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Осталось зарядов: 10'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.lastExact, isFalse);
+    expect(market.requests.last, ['pseudo.pseudo_number_of_uses_remaining 10']);
+  });
+
+  testWidgets('hybrid prefix counts once and desecrated prefix uses a slot', (
+    tester,
+  ) async {
+    await show(tester, 'trap');
+    final counts = find.text('Префиксы 3  ·  Суффиксы 3');
+    expect(counts, findsOneWidget);
+    await tester.ensureVisible(find.text('Свойства'));
+    await tester.tap(find.text('Свойства'));
+    await tester.pumpAndSettle();
+    expect(counts, findsOneWidget);
+  });
+
+  testWidgets(
+    'Wombgift keeps the quote and can search with or without item level',
+    (tester) async {
+      await show(tester, 'wombgift');
+      expect(find.textContaining('poe.ninja'), findsOneWidget);
+      expect(find.text('Не опознано'), findsNothing);
+      expect(find.text('Осквернено'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('submit')));
+      await tester.pumpAndSettle();
+      expect(market.requests.single, ['ilvl 80']);
+      await tester.tap(find.text('Уровень предмета'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('submit')));
+      await tester.pumpAndSettle();
+      expect(market.requests, hasLength(2));
+      expect(market.requests.last, isEmpty);
+      expect(market.lastExact, isTrue);
+    },
+  );
+
   testWidgets('lineage has a price without a Trade panel', (tester) async {
     await show(tester, 'lineage');
     expect(find.textContaining('poe.ninja'), findsOneWidget);

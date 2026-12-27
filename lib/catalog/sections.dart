@@ -66,7 +66,7 @@ const artworkCategories = {
     'Династические камни поддержки',
   ],
   'Waystones': ['Путевые камни'],
-  'Tablet': ['Плитки', 'Precursor Tablets'],
+  'Tablet': ['Плитки', 'Tablets', 'Precursor Tablets'],
 };
 
 final _sections = {

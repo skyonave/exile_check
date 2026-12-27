@@ -12,6 +12,7 @@ import 'roll_scale.dart';
 import 'quality.dart';
 
 part 'pseudo.dart';
+part 'tablets.dart';
 
 enum Identification { any, identified, unidentified }
 
@@ -34,6 +35,7 @@ class Criterion {
     this.value,
     this.at20,
     this.unique = false,
+    this.fixedSource = false,
     this.group = 'equipment_filters',
     this.line,
     this.mod,
@@ -42,6 +44,7 @@ class Criterion {
   final String label, group;
   MapEntry<String, String>? passiveChoice;
   final bool unique;
+  final bool fixedSource;
   // Trade skill filters all require a level in the clipboard.
   bool get informational => id == 'skill' && value == null;
   bool get sockets => id == 'rune_sockets' || id == 'gem_sockets';
@@ -105,7 +108,7 @@ class Criterion {
     ModSource.sanctum,
   };
   late final List<ModSource> sourceChoices = [
-    if (mod case final m?)
+    if (mod case final m? when !fixedSource)
       for (final source in {
         ...m.sources,
         if (m.kind == AffixKind.implicit) ModSource.implicit,
@@ -161,6 +164,7 @@ class Criterion {
           id,
           value: value,
           unique: unique,
+          fixedSource: fixedSource,
           group: group,
           line: line,
           mod: mod,
@@ -183,6 +187,13 @@ class Criterion {
           'Проверь число в «$label»',
           null,
           'Invalid number in $label',
+        );
+      }
+      if (id == _usesId && (n < 0 || n % 1 != 0)) {
+        throw const MarketError(
+          'Число зарядов должно быть целым и неотрицательным',
+          null,
+          'Uses must be a non-negative integer',
         );
       }
       if (id == 'ilvl' && (n < 1 || n > 100 || n % 1 != 0)) {
@@ -243,8 +254,31 @@ class Criterion {
     return result;
   }
 
+  // Named notables have no numeric rolls. "Allocates # Sinister Jewel
+  // sockets" and other numeric modifiers are ordinary stats.
+  static bool _allocation(String label) {
+    final key = keyOf(label);
+    return (key.startsWith('allocates ') || key.startsWith('активирует ')) &&
+        !rollPattern.hasMatch(label);
+  }
+
   static List<Criterion> from(PoeItem item) {
     if (item.isGem) return _gem(item);
+    if (item.isWombgift) {
+      final level =
+          item.fields(Field.itemLevel).firstOrNull ??
+          item.fields(Field.level).firstOrNull;
+      return [
+        if (level != null && level.values.isNotEmpty)
+          Criterion(
+            level.label,
+            'ilvl',
+            value: level.values.first,
+            property: level,
+            group: 'type_filters',
+          )..enabled = true,
+      ];
+    }
     final result = <Criterion>[];
     final unique = item.rarity == Rarity.unique;
     final quality = QualityPreview(item);
@@ -346,16 +380,44 @@ class Criterion {
         );
       }
     }
+    final tablet = item.isTablet;
+    final uses = tablet ? _tabletUses(item) : null;
+    if (uses != null) result.add(uses);
+    final jewel = itemSection(item.itemClass) == 'Jewels';
+    final megalomaniac =
+        jewel &&
+        unique &&
+        const {'megalomaniac', 'мания величия'}.contains(keyOf(item.title));
     final mods = [
       ...item.modifiers,
+      // Standard copy omits the advanced modifier headings.
+      if (megalomaniac)
+        for (final text in item.otherLines)
+          if (_allocation(text)) parseModifier(null, [text]),
       if ((item.rarity == Rarity.rare || item.rarity == Rarity.magic) &&
           !item.modifiers.any((m) => m.header != null))
-        for (final text in item.otherLines)
+        for (final text in [
+          ...item.otherLines,
+          // Plain RU copy puts the count after a colon, like a property.
+          if (tablet)
+            for (final p in item.properties)
+              if (p.field == Field.other &&
+                  p.values.isNotEmpty &&
+                  keyOf(p.label).startsWith('на карте можно встретить '))
+                '${p.label}: ${p.text}',
+        ])
           if (rollPattern.hasMatch(text) && !isRecovery(text))
             parseModifier(null, [text]),
     ];
     final legacies = <String, Criterion>{};
     for (final mod in mods) {
+      // A tablet's base already specifies the encounter. Trade has a
+      // separate counter independent of the wording of that implicit.
+      if (uses != null &&
+          mod.kind == AffixKind.implicit &&
+          mod.lines.any((l) => _remaining.hasMatch(l.text))) {
+        continue;
+      }
       final source = switch (mod.sources) {
         final s when s.any(_enhancements.contains) =>
           s.firstWhere(_enhancements.contains).name,
@@ -364,7 +426,10 @@ class Criterion {
       };
       Criterion? first;
       for (final rawLine in mod.lines) {
-        final line = _filterLine(rawLine);
+        if (uses != null && _remaining.hasMatch(rawLine.text)) continue;
+        final line = tablet && source == 'explicit'
+            ? _tabletLine(rawLine)
+            : _filterLine(rawLine);
         final rolls = line.rolls;
         final label = line.text.replaceAllMapped(rollPattern, (m) => m[1]!);
         final single = rolls.length == 1 ? rolls.first.value : null;
@@ -375,21 +440,21 @@ class Criterion {
               caseSensitive: false,
             ).hasMatch(label);
         final value = pair ? (rolls[0].value + rolls[1].value) / 2 : single;
+        // Trade lists the same named passive in multiple sources. On
+        // Megalomaniac it is always an enchant, even under a unique header.
+        final allocation =
+            (megalomaniac || source == 'enchant') && _allocation(label);
+        final jewelPassive = jewel && allocation;
         final part = Criterion(
           label,
-          source,
+          jewelPassive ? 'enchant' : source,
+          fixedSource: jewelPassive,
           unique: unique,
           value: value,
           line: line,
           mod: mod,
           group: 'stats',
         );
-        // An allocated passive on a distilled amulet is still an enchant,
-        // even when an explicit stat with the same name exists.
-        final allocation =
-            source == 'enchant' &&
-            (keyOf(label).startsWith('активирует ') ||
-                keyOf(label).startsWith('allocates '));
         if (!unique && !allocation && part.sourceChoices.isNotEmpty) {
           part.id = 'explicit';
         }
@@ -402,7 +467,12 @@ class Criterion {
           }
           legacies[key] = part;
         }
-        if (first == null) {
+        // Two allocations can share one clipboard header, but are
+        // independently selectable in Trade.
+        if (jewelPassive) {
+          result.add(part);
+          first = null;
+        } else if (first == null) {
           result.add(part);
           first = part;
         } else {
@@ -596,7 +666,15 @@ class StatIndex {
     }
     final inverse = key
         .replaceFirst('#% reduced ', '#% increased ')
-        .replaceFirst('#% уменьшение ', '#% увеличение ');
+        .replaceFirst('#% уменьшение ', '#% увеличение ')
+        .replaceFirst(
+          'delirium fog in map dissipates #% slower',
+          'delirium fog in map dissipates #% faster',
+        )
+        .replaceFirst(
+          'туман делириума на карте рассеивается на #% медленнее',
+          'туман делириума на карте рассеивается на #% быстрее',
+        );
     if (inverse == key) return null;
     // A card can display "reduced" for a negative "increased" roll.
     // Learned wording must not change the direction of the query bounds.
@@ -723,12 +801,14 @@ Json buildQuery(
     target[id] = value;
   }
 
-  final equipment = const {
-    Rarity.rare,
-    Rarity.unique,
-    Rarity.magic,
-    Rarity.normal,
-  }.contains(item.rarity);
+  final equipment =
+      !item.isWombgift &&
+      const {
+        Rarity.rare,
+        Rarity.unique,
+        Rarity.magic,
+        Rarity.normal,
+      }.contains(item.rarity);
   if (equipment) {
     add('type_filters', 'rarity', {'option': item.rarity.name});
     if (identification != Identification.any) {
@@ -767,9 +847,12 @@ Json buildQuery(
         values,
       );
     } else {
-      final options = index!._equivalent(f);
-      final id = options.isEmpty ? index.resolve(f, item: item) : options.first;
-      if (options.isNotEmpty) equivalents[id] = options;
+      final tabletIds = item.isTablet ? index!._tabletIds(f) : null;
+      final options = tabletIds ?? index!._equivalent(f);
+      final id = options.isEmpty
+          ? index!.resolve(f, item: item)
+          : options.first;
+      if (options.length > 1) equivalents[id] = options;
       (stats[id] ??= []).add(values);
     }
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/expedition/expedition.dart';
+import 'package:exile_check/expedition/ocr.dart';
 import 'package:exile_check/expedition/rewards.dart';
 import 'package:exile_check/expedition/scanner.dart';
 import 'package:exile_check/market/market_http.dart';
@@ -201,19 +202,32 @@ void main() {
   Scan? frame;
   final events = <String>[];
   bool noFrame = false;
+  var languageMask = 3;
+  late Completer<int> installer;
+  final requests = <OcrLanguage>[];
   Completer<Map<String, Quote>>? pending;
   setUp(() {
     scans = lookups = shown = cleared = 0;
     pending = null;
     noFrame = false;
+    languageMask = 3;
+    requests.clear();
     events.clear();
     frame = (window: 1, data: '55 541 1080\n243\t2x Divine Orb');
     exp = Expedition(
       assets: assets,
+      ocr: OcrSetup(
+        detect: () async => languageMask,
+        install: (language) {
+          requests.add(language);
+          return installer.future;
+        },
+      ),
       league: () => 'Standard',
       log: events.add,
       scan: (prev) async {
         scans++;
+        if (languageMask == 0) throw MissingOcr();
         if (noFrame) throw MissingFrame();
         if (frame?.data.startsWith('$prev ') == true) {
           return (window: frame!.window, data: 'same');
@@ -235,6 +249,73 @@ void main() {
     );
   });
   tearDown(() => exp.dispose());
+
+  testWidgets(
+    'OCR setup requires a click and retries the scan after verification',
+    (tester) async {
+      installer = Completer<int>();
+      languageMask = 0;
+      exp.configure(true, 'chaos');
+      await tester.pumpWidget(
+        MaterialApp(home: Material(child: OcrControls(exp))),
+      );
+      await tester.pump();
+      expect(exp.status, ExpeditionStatus.noOcr);
+      expect(requests, isEmpty);
+      expect(find.text('Установить RU'), findsOneWidget);
+      await tester.tap(find.text('Установить EN'));
+      await tester.pump();
+      expect(find.text('Установка OCR EN…'), findsOneWidget);
+      await exp.installOcr(OcrLanguage.ru);
+      expect(requests, [OcrLanguage.en]);
+      languageMask = 2;
+      installer.complete(0);
+      await tester.pumpAndSettle();
+      expect(exp.status, ExpeditionStatus.priced);
+      expect(shown, 1);
+      expect(find.text('Установить EN'), findsNothing);
+      expect(find.text('Установить RU'), findsOneWidget);
+      await exp.installOcr(OcrLanguage.en);
+      expect(requests, hasLength(1));
+      exp.configure(false, 'chaos');
+    },
+  );
+
+  test(
+    'OCR distinguishes cancellation, reboot, error and failed verification',
+    () async {
+      languageMask = 1;
+      await exp.ocr.check();
+      for (final (code, expected) in [
+        (1223, OcrResult.cancelled),
+        (5, OcrResult.failed),
+        (0, OcrResult.failed),
+        (3010, OcrResult.restart),
+      ]) {
+        installer = Completer<int>()..complete(code);
+        expect(await exp.ocr.add(OcrLanguage.en), isFalse);
+        expect(exp.ocr.result, expected);
+      }
+      expect(exp.ocr.missing(OcrLanguage.ru), isFalse);
+    },
+  );
+
+  testWidgets('finishing OCR setup cannot re-enable a disabled scanner', (
+    tester,
+  ) async {
+    installer = Completer<int>();
+    languageMask = 0;
+    exp.configure(true, 'chaos');
+    await tester.pump();
+    final pendingInstall = exp.installOcr(OcrLanguage.ru);
+    exp.configure(false, 'chaos');
+    languageMask = 1;
+    installer.complete(0);
+    await pendingInstall;
+    await tester.pump(const Duration(seconds: 6));
+    expect(exp.status, ExpeditionStatus.off);
+    expect(scans, 1);
+  });
 
   testWidgets(
     'scroll past priced rows into unquoted skills without an OCR error',

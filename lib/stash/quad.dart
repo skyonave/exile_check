@@ -50,9 +50,11 @@ final _outsideSockets = [
         for (var c = 0; c < 3; c++) (14 * y + x) * 3 + c,
 ];
 
-double _socketScore(Uint8List a, Uint8List b) {
+double _contrastScore(Uint8List a, Uint8List b, {bool socketed = false}) {
   var sumA = 0, sumB = 0, aa = 0, bb = 0, ab = 0;
-  for (final i in _outsideSockets) {
+  final n = socketed ? _outsideSockets.length : a.length;
+  for (var j = 0; j < n; j++) {
+    final i = socketed ? _outsideSockets[j] : j;
     final x = a[i], y = b[i];
     sumA += x;
     sumB += y;
@@ -60,10 +62,10 @@ double _socketScore(Uint8List a, Uint8List b) {
     bb += y * y;
     ab += x * y;
   }
-  final n = _outsideSockets.length;
   final energy = (aa * n - sumA * sumA) * (bb * n - sumB * sumB);
   if (energy <= 0) return 0;
   final correlation = (ab * n - sumA * sumB) / math.sqrt(energy);
+  if (!socketed) return correlation;
   // Cap the brightness correction so a faint outline can't win on shape alone.
   return math.min(2 * ab / (aa + bb) + .10, (1 + correlation) / 2);
 }
@@ -168,6 +170,30 @@ class QuadIndex {
     return match;
   }
 
+  // On tiny Quad icons a bright label can hide most of the artwork.
+  // Only resolve a tie if contrast across both masks confirms the leader.
+  void _confirmStack(_Board board, int col, int row, List<_Template> choices) {
+    final leader = choices.first.id;
+    final scores = {for (final item in choices) item.id: 0.0};
+    if (scores.length == 1) return;
+    for (final mask in const [true, false]) {
+      final pixels = board.sample(col, row, (1, 1), mask);
+      final matches = <String, double>{};
+      for (final item in _groups[((1, 1), mask)] ?? const <_Template>[]) {
+        if (!scores.containsKey(item.id)) continue;
+        final score = _contrastScore(pixels, item.pixels);
+        matches[item.id] = math.max(matches[item.id] ?? -1.0, score);
+      }
+      if (matches.length != scores.length) return;
+      scores.updateAll((id, score) => score + matches[id]! / 2);
+    }
+    final lead = scores[leader]!;
+    if (lead >= .70 &&
+        scores.entries.every((e) => e.key == leader || lead - e.value >= .08)) {
+      choices.removeWhere((item) => item.id != leader);
+    }
+  }
+
   _Match? _match(_Board board, int col, int row) {
     var best = 0.0;
     _Size size = (1, 1);
@@ -213,7 +239,7 @@ class QuadIndex {
           board.hasSocket(col + 1, row);
       for (final item in group.value) {
         final score = socketed
-            ? _socketScore(pixels, item.pixels)
+            ? _contrastScore(pixels, item.pixels, socketed: true)
             : similarity(pixels, item.pixels);
         if (score < .69) continue;
         if (score > best) {
@@ -229,6 +255,12 @@ class QuadIndex {
         if (entry.value >= best - .035) entry.key,
     ];
     choices.sort((a, b) => scored[b]!.compareTo(scored[a]!));
+    if (board.side == 24 &&
+        size == (1, 1) &&
+        choices.length > 1 &&
+        choices.every((v) => !v.unique && !v.base)) {
+      _confirmStack(board, col, row, choices);
+    }
     return (score: best, choices: choices, size: size);
   }
 
@@ -618,16 +650,18 @@ class _Board {
     bool mask, {
     bool centered = false,
   }) => _sample((x, y, c) {
-    final k = _offset(
-      QuadLayout.left(col) +
-          (centered ? 14 : 0) +
-          (x + .5) * 28 * size.$1 / 32 -
-          .5,
-      QuadLayout.top(row) + (y + .5) * 28 * size.$2 / 32 - .5,
-    );
-    final p = frame.bgra;
-    final v = p[k + 2 - c];
-    if (p[k + 1] < 16 && v > p[k + 1] + 12) {
+    final px = col * 28 + (centered ? 14 : 0) + (x + .5) * 28 * size.$1 / 32;
+    final py = row * 28 + (y + .5) * 28 * size.$2 / 32;
+    final sx = (18 + layout.dx + px * zoom) * s;
+    final sy = (135 + layout.dy + py * zoom) * s;
+    // Keep fine detail on 1x1 Quad icons that are already smaller than the template.
+    final small = side == 24 && size == (1, 1);
+    int read(int c) => small
+        ? frame.bgra[4 * (sy.floor() * frame.width + sx.floor()) + 2 - c]
+        : frame.channel(sx - .5, sy - .5, c);
+    final v = read(c);
+    final green = c == 1 ? v : read(1);
+    if (green < 16 && v > green + 12) {
       return math.max(0, v - (c == 0 ? 42 : 25));
     }
     return v;

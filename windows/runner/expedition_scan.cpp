@@ -1,5 +1,6 @@
 // Called by the expedition worker or a manual currency tab scan.
 #include <windows.h>
+#include <shellapi.h>
 #include "expedition_state.h"
 #include "expedition_capture.h"
 #include <roapi.h>
@@ -279,6 +280,50 @@ int captureFrame(HWND game, Capture& dc, Frame& frame, int* method, int requeste
   return 1;
 }
 }  // namespace
+
+// Use the very same WinRT engines as the scanner. No game capture or
+// elevation is needed to check the language packs.
+extern "C" __declspec(dllexport) int ExileOcrLanguages() noexcept {
+  try {
+    Apartment apartment;
+    if (FAILED(apartment.result)) return -1;
+    int mask = 0;
+    if (OcrEngine::TryCreateFromLanguage(Globalization::Language(L"ru-RU"))) mask |= 1;
+    if (OcrEngine::TryCreateFromLanguage(Globalization::Language(L"en-US"))) mask |= 2;
+    return mask;
+  } catch (...) { return -1; }
+}
+
+// Runs on a worker isolate. Elevate only the system DISM executable, with a
+// fixed capability and no command interpreter, script or user-supplied path.
+extern "C" __declspec(dllexport) DWORD ExileInstallOcr(int language) noexcept {
+  if (language != 1 && language != 2) return ERROR_INVALID_PARAMETER;
+  try {
+    Apartment apartment;
+    if (FAILED(apartment.result)) return static_cast<DWORD>(apartment.result);
+    wchar_t system[MAX_PATH]{};
+    const UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH) return ERROR_PATH_NOT_FOUND;
+    const std::wstring dism = std::wstring(system) + L"\\Dism.exe";
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = L"runas";
+    info.lpFile = dism.c_str();
+    info.lpDirectory = system;
+    info.lpParameters = language == 1
+        ? L"/Online /Quiet /NoRestart /Add-Capability /CapabilityName:Language.OCR~~~ru-RU~0.0.1.0"
+        : L"/Online /Quiet /NoRestart /Add-Capability /CapabilityName:Language.OCR~~~en-US~0.0.1.0";
+    info.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&info)) return GetLastError();
+    if (!info.hProcess) return ERROR_INVALID_HANDLE;
+    DWORD code = ERROR_GEN_FAILURE;
+    if (WaitForSingleObject(info.hProcess, INFINITE) != WAIT_OBJECT_0 ||
+        !GetExitCodeProcess(info.hProcess, &code)) code = GetLastError();
+    CloseHandle(info.hProcess);
+    return code;
+  } catch (...) { return ERROR_GEN_FAILURE; }
+}
 
 extern "C" __declspec(dllexport) int ExileStash(HWND game, RGBQUAD* buffer,
                                                int width, int height) noexcept {

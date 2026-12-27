@@ -808,7 +808,7 @@ class _AppState extends State<App> with WindowListener {
         return;
       }
       final item = _result?.item;
-      final lines = item == null || _result!.exchange
+      final lines = item == null || _result!.ninjaOnly
           ? 0
           : Criterion.from(item).fold<int>(0, (n, f) => n + f.parts.length);
       final small = item == null || _result!.ninjaOnly;

@@ -572,6 +572,20 @@ class ItemFilters extends StatelessWidget {
     );
   }
 
+  String? _affixCounts(BuildContext context) {
+    // Count modifier groups on the item, including desecrated affixes.
+    // Hybrid lines, pseudo stats and checkbox state do not change slot use.
+    final mods = item?.modifiers;
+    if (mods == null) return null;
+    final prefixes = mods.where((m) => m.kind == AffixKind.prefix).length;
+    final suffixes = mods.where((m) => m.kind == AffixKind.suffix).length;
+    if (prefixes + suffixes == 0) return null;
+    return context.tr(
+      'Префиксы $prefixes  ·  Суффиксы $suffixes',
+      'Prefixes $prefixes  ·  Suffixes $suffixes',
+    );
+  }
+
   Widget _heading(
     BuildContext context,
     FilterSection section,
@@ -591,6 +605,12 @@ class ItemFilters extends StatelessWidget {
     final duplicates = variants.fold<int>(0, (n, f) => n + f.copies - 1);
     final effect = group.where((f) => f.legacyEffect).firstOrNull?.value;
     final color = _tint(section);
+    final counts =
+        section == FilterSection.affixes ||
+            (section == FilterSection.desecrated &&
+                !filters.any((f) => f.section == FilterSection.affixes))
+        ? _affixCounts(context)
+        : null;
     final selectable = group.where((f) => !f.informational);
     final all = selectable.every((f) => f.enabled);
     return Container(
@@ -640,6 +660,21 @@ class ItemFilters extends StatelessWidget {
                   ),
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: _gold, fontSize: 14),
+                ),
+              ),
+            )
+          else if (counts != null)
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  counts,
+                  style: const TextStyle(
+                    color: Color(0xffced6e2),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             )

@@ -33,6 +33,224 @@ void main() {
   tearDown(() => dir.deleteSync(recursive: true));
   MarketCache cache(Send send) =>
       MarketCache(send, directory: dir, clock: () => time);
+  test(
+    'Overseer Tablet uses the rolled spirit hash and only selected bounds',
+    () async {
+      final check = fixture('tablet');
+      final filters = Criterion.from(check.item);
+      expect(filters.where((f) => f.enabled), isEmpty);
+      expect(filters.where((f) => f.id == 'explicit'), hasLength(4));
+      final uses = filters.singleWhere((f) => f.pseudo);
+      expect(uses.min, '10');
+      expect(filters.where((f) => f.id == 'implicit'), isEmpty);
+      final requests = <Json>[];
+      final trade = Trade(
+        cache((uri, {body, etag}) async {
+          if (body == null) {
+            expect(uri.path, endsWith('/data/stats'));
+            return const Reply({
+              'result': [
+                {
+                  'entries': [
+                    {
+                      'id': 'explicit.stat_358129101',
+                      'text':
+                          'На карте можно встретить дополнительных духов азмири: #',
+                    },
+                    {
+                      'id': 'explicit.stat_775597083',
+                      'text':
+                          'На карте можно встретить дополнительного духа азмири',
+                    },
+                    {
+                      'id': 'explicit.stat_57434274',
+                      'text':
+                          '#% увеличение количества получаемого опыта на карте',
+                    },
+                    {
+                      'id': 'explicit.stat_2065500219',
+                      'text': '#% увеличение эффективности монстров',
+                    },
+                    {
+                      'id': 'explicit.stat_4279535856',
+                      'text':
+                          'На карте с увеличенным на #% шансом можно встретить ларцы',
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          requests.add(body['query']);
+          return const Reply({'id': 'query', 'total': 0, 'result': []});
+        }),
+      );
+      filters.last.enabled = true;
+      await trade.search(
+        check,
+        'League',
+        filters,
+        identification: Identification.identified,
+        exactBase: true,
+      );
+      final query = requests.single;
+      expect(query['type'], 'Плитка Смотрителя');
+      expect(query.containsKey('name'), isFalse);
+      expect(query['filters']['type_filters']['filters'], {
+        'rarity': {'option': 'rare'},
+      });
+      expect(query['stats'], [
+        {
+          'type': 'and',
+          'filters': [
+            {
+              'id': 'explicit.stat_775597083',
+              'value': {'min': 2},
+            },
+          ],
+        },
+      ]);
+      time = time.add(const Duration(seconds: 5));
+      for (final f in filters) {
+        f.enabled = f.id != 'ilvl';
+      }
+      await trade.search(check, 'League', filters, exactBase: true);
+      final stats = requests.last['stats'].single['filters'] as List;
+      expect(
+        {for (final s in stats) s['id']: s['value']['min']},
+        {
+          'pseudo.pseudo_number_of_uses_remaining': 10,
+          'explicit.stat_57434274': 18,
+          'explicit.stat_2065500219': 11,
+          'explicit.stat_4279535856': 74,
+          'explicit.stat_775597083': 2,
+        },
+      );
+      uses.min = '1.5';
+      expect(() => uses.range, throwsA(isA<MarketError>()));
+    },
+  );
+
+  test('tablet count ranges select the rolled stat even at one encounter', () {
+    for (final (plural, fixedText, rolledText, fixed, rolled) in [
+      (
+        'Azmeri Spirits',
+        '# additional Azmeri Spirit',
+        'an additional Azmeri Spirit',
+        '358129101',
+        '775597083',
+      ),
+      (
+        'Strongboxes',
+        '# additional Strongboxes',
+        'an additional Strongbox',
+        '3240183538',
+        '3040603554',
+      ),
+      (
+        'Essences',
+        'an additional Essence',
+        'an additional Essence',
+        '395808938',
+        '2162684861',
+      ),
+      (
+        'Shrines',
+        'an additional Shrine',
+        'an additional Shrine',
+        '1468737867',
+        '3042527515',
+      ),
+    ]) {
+      final index = StatIndex([
+        {'id': 'explicit.stat_$fixed', 'text': 'Map contains $fixedText'},
+        {'id': 'explicit.stat_$rolled', 'text': 'Map contains $rolledText'},
+      ]);
+      for (final count in ['1(1-2)', '2(1-2)', '2']) {
+        final item = parse(
+          'Item Class: Tablets\nRarity: Rare\nSample\nOverseer Tablet\n--------\n{ Suffix Modifier }\nMap contains $count additional $plural',
+        ).item;
+        final filter = Criterion.from(item).single..enabled = true;
+        final q = buildQuery(item, item.baseType!, [filter], index)['query'];
+        expect(
+          q['filters']['type_filters']['filters']['category']['option'],
+          'map.tablet',
+        );
+        expect(q['stats'].single['filters'].single, {
+          'id': 'explicit.stat_$rolled',
+          'value': {'min': int.parse(count[0])},
+        });
+      }
+    }
+  });
+
+  test(
+    'plain RU tablet copy keeps colon counts, ignores note and supports both single variants',
+    () {
+      final item = parse(
+        'Класс предмета: Плитки\nРедкость: Редкий\nПример\nПлитка Смотрителя\n--------\nОсталось зарядов - 8\n--------\nНа карте можно встретить дополнительных духов азмири: 1\n--------\nПримечание: ~b/o 6 divine',
+      ).item;
+      final filters = Criterion.from(item);
+      expect(filters, hasLength(2));
+      expect(filters.first.min, '8');
+      filters.last.enabled = true;
+      final q = buildQuery(
+        item,
+        item.baseType!,
+        filters,
+        StatIndex([
+          {
+            'id': 'explicit.stat_358129101',
+            'text': 'На карте можно встретить дополнительных духов азмири: #',
+          },
+          {
+            'id': 'explicit.stat_775597083',
+            'text': 'На карте можно встретить дополнительного духа азмири',
+          },
+        ]),
+      );
+      final or = q['query']['stats'].last;
+      expect(or['type'], 'count');
+      expect(or['value'], {'min': 1});
+      expect(or['filters'], hasLength(2));
+    },
+  );
+
+  test('tablet plurals retain counts and slower fog inverts the bound', () {
+    final item = parse(
+      'Item Class: Tablets\nRarity: Rare\nSample\nDelirium Tablet\n--------\n{ Prefix Modifier }\nMap contains 3(2-3) additional Rare Chests\n{ Suffix Modifier }\nDelirium Fog in Map dissipates 25(20-30)% slower',
+    ).item;
+    final filters = Criterion.from(item);
+    for (final f in filters) {
+      f.enabled = true;
+    }
+    final q = buildQuery(
+      item,
+      item.baseType!,
+      filters,
+      StatIndex([
+        {
+          'id': 'explicit.stat_231864447',
+          'text': 'Map contains an additional Rare Chest',
+        },
+        {
+          'id': 'explicit.stat_3350944114',
+          'text': 'Delirium Fog in Map dissipates #% faster',
+        },
+      ]),
+    );
+    expect(q['query']['stats'].single['filters'], [
+      {
+        'id': 'explicit.stat_231864447',
+        'value': {'min': 3},
+      },
+      {
+        'id': 'explicit.stat_3350944114',
+        'value': {'max': -25},
+      },
+    ]);
+  });
+
   const currency = {
     'core': {
       'primary': 'divine',
@@ -508,6 +726,96 @@ void main() {
       }
     },
   );
+  test('Megalomaniac sends only the selected enchant to Trade', () async {
+    const heavy = 'Allocates Heavy Drinker';
+    const flesh = 'Allocates Necrotised Flesh';
+    final check = parse('''Item Class: Jewels
+Rarity: Unique
+Megalomaniac
+Diamond
+--------
+{ Unique Modifier }
+$flesh()
+$heavy(...)
+--------
+Corrupted''');
+    final filters = Criterion.from(
+      check.item,
+    ).where((f) => f.line != null).toList();
+    expect(filters.map((f) => f.label), [flesh, heavy]);
+    final chosen = filters.last..enabled = true;
+    expect(chosen.sourceChoices, isEmpty);
+    chosen.setSource(ModSource.enchant, false);
+    final requests = <Json>[];
+    final trade = Trade(
+      cache((uri, {body, etag}) async {
+        if (body != null) {
+          requests.add(body);
+          return const Reply({'id': 'query', 'total': 0, 'result': []});
+        }
+        expect(uri.path, endsWith('/data/stats'));
+        return Reply({
+          'result': [
+            {
+              'entries': [
+                for (final source in [
+                  'explicit',
+                  'crafted',
+                  'fractured',
+                  'enchant',
+                ])
+                  {'id': '$source.stat_2954116742|15617', 'text': heavy},
+              ],
+            },
+          ],
+        });
+      }),
+    );
+    await trade.search(check, 'Conquerors of Wraeclast', filters);
+    final query = requests.single['query'];
+    expect(query['name'], 'Megalomaniac');
+    expect(query['type'], 'Diamond');
+    expect(query['stats'].single['filters'], [
+      {'id': 'enchant.stat_2954116742|15617'},
+    ]);
+  });
+
+  test(
+    'plain jewel copy retains both passive choices without changing other stats',
+    () {
+      final item = parse('''Класс предмета: Самоцветы
+Редкость: Уникальный
+Мания величия
+Алмаз
+--------
+Активирует Омертвевшая плоть
+Активирует Выпивоха(…)
+--------
+Осквернено''').item;
+      final filters = Criterion.from(
+        item,
+      ).where((f) => f.line != null).toList();
+      expect(filters.map((f) => f.label), [
+        'Активирует Омертвевшая плоть',
+        'Активирует Выпивоха',
+      ]);
+      expect(filters.map((f) => f.id), ['enchant', 'enchant']);
+      final other = parse('''Item Class: Jewels
+Rarity: Unique
+From Nothing
+Diamond
+--------
+{ Unique Modifier }
+Giant's Blood()
+{ Unique Modifier }
+Allocates 2 Sinister Jewel sockets''').item;
+      expect(
+        Criterion.from(other).where((f) => f.line != null).map((f) => f.id),
+        ['explicit', 'explicit'],
+      );
+    },
+  );
+
   test(
     'Megalomaniac passives are separate enchant filters in RU and EN',
     () async {
@@ -816,6 +1124,82 @@ ${damage.replaceFirst('#', '7')}''').item;
       expect(f.firstWhere((x) => x.id == 'rune_sockets').value, 2);
     },
   );
+  test(
+    'all five Wombgifts support exact Trade searches and Breach quotes in RU and EN',
+    () async {
+      final assets = TradeAssets.fromJson(
+        File('assets/artwork/trade.json').readAsStringSync(),
+      );
+      final gifts = assets.all.where((a) => a.id.endsWith('-wombgift'));
+      expect(gifts, hasLength(5));
+      for (final gift in gifts) {
+        for (final ru in [false, true]) {
+          final name = ru ? gift.ru : gift.en;
+          final item = parse(
+            ru
+                ? 'Класс предмета: Дары утробы\nРедкость: Валюта\n$name\n--------\nУровень предмета: 82'
+                : 'Item Class: Wombgifts\nRarity: Normal\n$name\n--------\nItem Level: 82',
+          ).item;
+          final check = PriceCheck(item, null, asset: assets.forItem(item));
+          expect(check.asset?.id, gift.id);
+          expect(check.overview('Test')?.queryParameters['type'], 'Breach');
+          expect(check.ninjaOnly, isFalse);
+          final requests = <Json>[];
+          final trade = Trade(
+            cache((uri, {body, etag}) async {
+              expect(
+                uri.host,
+                ru ? 'ru.pathofexile.com' : 'www.pathofexile.com',
+              );
+              expect(uri.path, endsWith('/search/poe2/Test'));
+              requests.add(body!);
+              return const Reply({'id': 'query', 'total': 0, 'result': []});
+            }),
+          );
+          final filters = Criterion.from(item);
+          await trade.search(
+            check,
+            'Test',
+            filters,
+            identification: Identification.identified,
+          );
+          final query = requests.single['query'];
+          expect(query['type'], name);
+          expect(query['filters'], {
+            'type_filters': {
+              'filters': {
+                'ilvl': {'min': 82},
+              },
+            },
+          });
+          expect(query['stats'].single['filters'], isEmpty);
+          filters.single.enabled = false;
+          expect(
+            buildQuery(item, name, filters, null)['query']['filters'],
+            isEmpty,
+          );
+        }
+      }
+    },
+  );
+
+  test('Wombgift without a level searches its type without a made-up level', () {
+    final check = parse(
+      'Item Class: Stackable Currency\nRarity: Currency\nLavish Wombgift\n--------\nStack Size: 1/10',
+    );
+    expect(check.ninjaOnly, isFalse);
+    final filters = Criterion.from(check.item);
+    expect(filters, isEmpty);
+    final query = buildQuery(
+      check.item,
+      check.item.baseType!,
+      filters,
+      null,
+    )['query'];
+    expect(query['type'], 'Lavish Wombgift');
+    expect(query['filters'], isEmpty);
+  });
+
   test('ordinary currency cannot call Trade', () async {
     final t = Trade(cache((url, {body, etag}) async => fail('Trade called')));
     expect((await t.search(cur('Divine'), 'Test', [])).lots, isEmpty);

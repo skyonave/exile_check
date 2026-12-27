@@ -53,13 +53,14 @@ int? stackSize(
   int tier = 1,
 }) {
   final templates = fragments && lowResolution ? _smallGlyphs : _glyphs;
+  final checkOutline = !quad && (!lowResolution || fragments);
   var value = 0;
   var left = 4;
   var top = 2;
   for (var n = 0; n < (quad ? 3 : 5); n++) {
     var score = 0.0, best = -1, x0 = 0, y0 = 0;
-    // Full HD fragment rows can start flush with the top of the patch.
-    final minY = fragments && n == 0 ? 0 : math.max(0, top - 1);
+    // At fractional scales the first glyph can start flush with the patch.
+    final minY = checkOutline && n == 0 ? 0 : math.max(0, top - 1);
     for (var d = n == 0 ? 1 : 0; d < templates.length; d++) {
       final mask = templates[d].$2;
       for (var x = left - 1; x <= left + 2; x++) {
@@ -98,9 +99,9 @@ int? stackSize(
     }
     if (best < 0) break;
     final (digit, glyph) = templates[best];
-    // The light facets of a crisis fragment look like extra digits, but
-    // lack the dark outline around the white stack text.
-    if (fragments && n > 0 && score >= .54 && score < .80) {
+    // Bright facets can look like digits, but lack the dark text outline.
+    var threshold = .66;
+    if (checkOutline && score >= .54 && score < .80 && (n > 0 || compact)) {
       var ink = 0, background = 0, strokes = 0, blanks = 0;
       for (var j = 0; j < glyph.length; j++) {
         for (var i = 0; i < glyph[j].length; i++) {
@@ -114,7 +115,16 @@ int? stackSize(
           }
         }
       }
-      if (ink / strokes < 3 * background / blanks) break;
+      final contrast = (ink / strokes) / math.max(1, background / blanks);
+      // A thin highlight may have a dark outline but be much dimmer
+      // than the white stroke of a one.
+      if (n > 0) {
+        if (contrast < (digit == 1 || fragments ? 3 : 2.5)) break;
+        if (!lowResolution && digit == 1 && ink / strokes < 128) break;
+      }
+      if (compact && n == 0 && !lowResolution && contrast >= 3.4) {
+        threshold = .64;
+      }
     }
     // At small scales an ambiguous trailing digit can change the total tenfold.
     if (lowResolution && score >= .54 && score < .66) return null;
@@ -123,7 +133,7 @@ int? stackSize(
       if (lowResolution && score >= .66) return null;
       break;
     }
-    if (score < .66) break;
+    if (score < threshold) break;
     if (quad && n == 2 && (tier > 1 || score < .83)) break;
     if (quad && tier > 1 && n >= 1 && x0 >= 18) break;
     value = value * 10 + digit;

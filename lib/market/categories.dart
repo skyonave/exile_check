@@ -39,7 +39,12 @@ const _categories = {
   'Charms': 'flask.charm',
   'Jewels': 'jewel',
   'Relics': 'sanctum.relic',
+  'Tablet': 'map.tablet',
 };
+
+extension TabletClass on PoeItem {
+  bool get isTablet => itemSection(itemClass) == 'Tablet';
+}
 
 String? tradeCategory(PoeItem item) {
   if (!const {Rarity.rare, Rarity.normal, Rarity.magic}.contains(item.rarity)) {
