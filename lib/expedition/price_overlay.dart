@@ -23,7 +23,7 @@ class PriceOverlay {
     final width = (116 * scale).ceil();
     final height = (34 * scale).ceil();
     final top = tags.first.y - height ~/ 2;
-    final bottom = tags.last.y + height ~/ 2;
+    final bottom = tags.last.y + height - height ~/ 2;
     final max = tags.map((tag) => tag.total).reduce((a, b) => a > b ? a : b);
     final data = await rootBundle.load(assets.byId(currency)!.asset);
     final codec = await ui.instantiateImageCodec(
@@ -99,7 +99,7 @@ class PriceOverlay {
     }
     final shown = await _channel.invokeMethod<bool>('paint', [
       page.window,
-      page.edge + (12 * scale).round(),
+      page.edge + (page.height * .055).round(),
       top,
       width,
       bottom - top,

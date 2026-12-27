@@ -85,7 +85,8 @@ class _AppState extends State<App> with WindowListener {
   ShortcutTarget _target = ShortcutTarget.item;
   final _scanner = StashScanner();
   late final _offers = LiveOffers(
-    scan: scanOffers,
+    scan: (enabled, previous) =>
+        scanOffers(enabled, previous, marks: StashHighlight.activeMarks),
     catalog: _loadCatalog,
     read: (capture, assets) async =>
         (await capture.read(index: await _scanner.prepareQuad(assets))).read,
@@ -109,7 +110,7 @@ class _AppState extends State<App> with WindowListener {
     }
   }
 
-  double get _panelHeight => _stashOpen ? 620 : 566;
+  double get _panelHeight => _stashOpen ? 620 : 512;
 
   Future<void> _showStash(bool open) async {
     if (_busy || _binding) return;
@@ -410,11 +411,24 @@ class _AppState extends State<App> with WindowListener {
   bool _dragging = false;
   late final _autoHide = OverlayAutoHide(_close);
 
-  void _configure(bool enabled, String unit, {bool? ritual, bool? vendor}) {
+  void _configure(
+    bool enabled,
+    String unit, {
+    bool? ritual,
+    bool? vendor,
+    num? minimum,
+    String? minimumCurrency,
+  }) {
     _expedition.configure(enabled, unit);
     final favours = ritual ?? _offers.enabled(StashTab.favours);
     final shop = vendor ?? _offers.enabled(StashTab.vendor);
-    _offers.configure(ritual: favours, vendor: shop, currency: unit);
+    _offers.configure(
+      ritual: favours,
+      vendor: shop,
+      currency: unit,
+      minimum: minimum,
+      minimumCurrency: minimumCurrency,
+    );
     _save(
       _features,
       jsonEncode({
@@ -422,6 +436,8 @@ class _AppState extends State<App> with WindowListener {
         'currency': unit,
         'ritual': favours,
         'vendor': shop,
+        'minimum': _offers.minimum,
+        'minimumCurrency': _offers.minimumCurrency,
       }),
     );
     setState(() {});
@@ -444,6 +460,7 @@ class _AppState extends State<App> with WindowListener {
       try {
         final keep = _result != null && await windowManager.isVisible();
         if (!mounted) return;
+        _offers.pause(true);
         setState(() {
           _menu = true;
           _along = keep;
@@ -474,6 +491,7 @@ class _AppState extends State<App> with WindowListener {
       _target = ShortcutTarget.item;
       _autoHide.reset();
     });
+    _offers.pause(false);
     await _fit();
   }
 
@@ -497,6 +515,11 @@ class _AppState extends State<App> with WindowListener {
   @override
   void initState() {
     super.initState();
+    OfferOverlay.onCurrency((unit) {
+      if (mounted && !_menu && unit != _expedition.currency) {
+        _configure(_expedition.enabled, unit);
+      }
+    });
     try {
       if (_displayFile.existsSync()) {
         final saved = _displayFile.readAsStringSync().trim();
@@ -527,6 +550,15 @@ class _AppState extends State<App> with WindowListener {
           _offers.configure(
             ritual: prefs['ritual'] == true,
             vendor: prefs['vendor'] == true,
+            minimumCurrency: switch (prefs['minimumCurrency']) {
+              'divine' => 'divine',
+              'exalted' => 'exalted',
+              _ => 'chaos',
+            },
+            minimum: switch (prefs['minimum'] ?? prefs['minimumChaos']) {
+              num n when n >= 0 && n <= 999999 => n,
+              _ => LiveOffers.defaultMinimum,
+            },
             currency: unit,
           );
         }
@@ -606,6 +638,7 @@ class _AppState extends State<App> with WindowListener {
   void dispose() {
     widget.updates.snapshot = null;
     _scanRequests.dispose();
+    OfferOverlay.onCurrency(null);
     _offers.dispose();
     _expedition.dispose();
     if (_menuBound) hotKeyManager.unregister(_menuKey);
@@ -631,7 +664,11 @@ class _AppState extends State<App> with WindowListener {
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       if (_menu && _stashOpen) return false;
-      if (!_menu) _close();
+      if (_menu) {
+        unawaited(_closeMenu());
+      } else {
+        _close();
+      }
       return true;
     }
     if (FocusManager.instance.primaryFocus?.context?.widget is EditableText ||
@@ -737,7 +774,14 @@ class _AppState extends State<App> with WindowListener {
           displays.map(areaOf).where((r) => r.contains(pointer)).firstOrNull ??
           areaOf(displays.first);
       if (_menu) {
-        final width = math.min(work.width - 24, _along ? 1120.0 : 490.0);
+        final width = math.min(
+          work.width - 24,
+          _along
+              ? 1120.0
+              : _stashOpen
+              ? 490.0
+              : 520.0,
+        );
         final height = math.min(
           work.height - 30,
           _along ? 800.0 : _panelHeight,
@@ -902,6 +946,14 @@ class _AppState extends State<App> with WindowListener {
             onConfigure: _configure,
             ritual: _offers.enabled(StashTab.favours),
             vendor: _offers.enabled(StashTab.vendor),
+            minimum: _offers.minimum,
+            minimumCurrency: _offers.minimumCurrency,
+            onMinimum: (value, currency) => _configure(
+              _expedition.enabled,
+              _expedition.currency,
+              minimum: value,
+              minimumCurrency: currency,
+            ),
             onRitual: (value) => _configure(
               _expedition.enabled,
               _expedition.currency,

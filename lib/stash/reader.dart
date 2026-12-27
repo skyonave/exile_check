@@ -124,6 +124,8 @@ typedef StashRead = ({
   Map<String, int> counts,
   List<Unresolved> pending,
   Map<String, List<StashSlot>> positions,
+  // Individual stacks can have different prices even for the same item.
+  Map<int, int> stackSizes,
 });
 
 extension ReadStash on StashFrame {
@@ -206,6 +208,7 @@ extension ReadStash on StashFrame {
     if (!valid || tab.grid) return null;
     final counts = <String, int>{};
     final positions = <String, List<StashSlot>>{};
+    final stackSizes = <int, int>{};
     final pending = <Unresolved>[];
     var anchors = 0;
     for (final (index, (x, top, fixed)) in tab.sockets.indexed) {
@@ -273,12 +276,18 @@ extension ReadStash on StashFrame {
       }
       if (fixed != null) anchors++;
       counts[id] = (counts[id] ?? 0) + n;
+      stackSizes[index] = n;
       (positions[id] ??= []).add((slot: index, width: 1, height: 1));
     }
     if ((tab != StashTab.currency || anchors < 3) &&
         rimScore(tab, dy) <= _minimumRimScore) {
       return null;
     }
-    return (counts: counts, pending: pending, positions: positions);
+    return (
+      counts: counts,
+      pending: pending,
+      positions: positions,
+      stackSizes: stackSizes,
+    );
   }
 }

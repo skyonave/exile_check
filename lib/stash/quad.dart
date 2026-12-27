@@ -239,6 +239,7 @@ class QuadIndex {
     final board = _Board(frame, layout);
     final counts = <String, int>{};
     final positions = <String, List<StashSlot>>{};
+    final stackSizes = <int, int>{};
     final pending = <Unresolved>[];
     for (var i = 0; i < board.occupied.length; i++) {
       if (!board.occupied[i]) continue;
@@ -257,6 +258,12 @@ class QuadIndex {
       }
       var match = marked ?? _match(board, x, y);
       if (match == null) continue;
+      // Vendor stock includes ordinary equipment and waystones. Never
+      // promote a mixed base/currency match to a unique or a review row.
+      if (layout.tab == StashTab.vendor &&
+          match.choices.any((choice) => !choice.unique)) {
+        continue;
+      }
       // Unaffordable Ritual offers have grey highlights and muted artwork.
       // Only break a tie with an ordinary base when the best match is a
       // unique and both markers agree with its footprint.
@@ -320,6 +327,7 @@ class QuadIndex {
         ));
         continue;
       }
+      stackSizes[i] = quantity;
       (positions[choices.single] ??= []).add((
         slot: i,
         width: match.size.$1,
@@ -331,7 +339,12 @@ class QuadIndex {
         ifAbsent: () => quantity,
       );
     }
-    return (counts: counts, pending: pending, positions: positions);
+    return (
+      counts: counts,
+      pending: pending,
+      positions: positions,
+      stackSizes: stackSizes,
+    );
   }
 }
 
@@ -345,9 +358,83 @@ class QuadLayout {
   static int left(int col) => 18 + pitch * col;
   static int top(int row) => 135 + pitch * row;
 
+  // Both panels are centred in the space left of the inventory. Their
+  // dividers are only a few pixels apart, but the titles are 57 px apart.
+  static Iterable<QuadLayout> _offers(StashFrame frame, int width) sync* {
+    final s = scale(frame.height);
+    final center = (width / (2 * s)).round();
+    for (final (tab, inset, dy) in const [
+      (StashTab.vendor, 709, 159),
+      (StashTab.favours, 714, 150),
+    ]) {
+      final dx = center - inset;
+      if (dx >= 0 && (dx + 695) * s <= frame.width) {
+        yield QuadLayout(dx, dy, tab: tab);
+      }
+    }
+  }
+
+  static QuadLayout? offerTitle(StashFrame frame, int width) {
+    if (!frame.valid) return null;
+    final s = scale(frame.height);
+    final p = frame.bgra;
+    QuadLayout? best;
+    var most = 4;
+    for (final panel in _offers(frame, width)) {
+      final y = panel.tab == StashTab.vendor ? 221 : 164;
+      var gold = 0;
+      for (final x in const [-65, -56, 56, 65]) {
+        for (final j in const [-6, 0, 6]) {
+          final k =
+              4 *
+              (((y + j) * s).floor() * frame.width +
+                  ((354 + panel.dx + x) * s).floor());
+          if (p[k + 2] > 150 && p[k + 1] > 115 && p[k + 2] > p[k] + 35) {
+            gold++;
+          }
+        }
+      }
+      if (gold > most) {
+        best = panel;
+        most = gold;
+      }
+    }
+    return best;
+  }
+
+  // Hover tints the slot background green while the item's tooltip covers
+  // other offers. Sample the perimeter so green artwork alone isn't enough.
+  bool hoveredOffer(StashFrame frame) {
+    if (!tab.offers) return false;
+    final s = scale(frame.height);
+    final p = frame.bgra;
+    for (var row = 0; row < tab.rows; row++) {
+      for (var col = 0; col < cells; col++) {
+        var green = 0;
+        for (final j in const [9, 17, 25, 32, 40, 47]) {
+          for (final (x, y) in [(j, 5), (j, 50), (5, j), (50, j)]) {
+            final k =
+                4 *
+                (((135 + dy + 56 * row + y) * s).floor() * frame.width +
+                    ((18 + dx + 56 * col + x) * s).floor());
+            final b = p[k], g = p[k + 1], r = p[k + 2];
+            if (r < 15 && b < 15 && g > 19 && g > r + 16 && g > b + 14) {
+              if (++green >= 6) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   // Test the odd Quad dividers before the 12×12 grid shared by both.
   // Rounding in the game can shift either axis independently.
-  static QuadLayout? detect(StashFrame frame, {int? viewportWidth}) {
+  static QuadLayout? detect(
+    StashFrame frame, {
+    int? viewportWidth,
+    QuadLayout? offer,
+  }) {
     if (!frame.valid) return null;
     int? axis(_Board board, bool vertical, StashTab tab) {
       final cells = tab.cells;
@@ -388,21 +475,20 @@ class QuadLayout {
     }
 
     final board = _Board(frame, const QuadLayout(0, 0));
-    for (final tab in const [StashTab.quad, StashTab.regular]) {
-      final x = axis(board, true, tab);
-      if (x == null) continue;
-      final y = axis(board, false, tab);
-      if (y != null) return QuadLayout(x, y, tab: tab);
+    final width = viewportWidth ?? frame.width;
+    // A gold item in a normal stash can lie at a shop title's position.
+    if (offer == null) {
+      for (final tab in const [StashTab.quad, StashTab.regular]) {
+        final x = axis(board, true, tab);
+        if (x == null) continue;
+        final y = axis(board, false, tab);
+        if (y != null) return QuadLayout(x, y, tab: tab);
+      }
     }
-    // Both offers panels are centred in the space left of the inventory.
-    // Confirm each origin against both axes before sampling any items.
-    final center = ((viewportWidth ?? frame.width) / (2 * board.s)).round();
-    for (final (tab, inset, dy) in const [
-      (StashTab.vendor, 709, 159),
-      (StashTab.favours, 714, 150),
-    ]) {
-      final dx = center - inset;
-      if (dx < 0 || (dx + 695) * board.s > frame.width) continue;
+    // Manual scans can still use the grid alone if a title is obscured.
+    final title = offer ?? offerTitle(frame, width);
+    for (final panel in title == null ? _offers(frame, width) : [title]) {
+      final QuadLayout(:tab, :dx, :dy) = panel;
       final shop = _Board(frame, QuadLayout(dx, dy));
       final y = axis(shop, false, tab);
       if (y == null) continue;

@@ -3,6 +3,7 @@ import 'dart:typed_data' show Uint32List;
 import 'package:flutter/services.dart';
 import '../services/diagnostics.dart';
 import 'quad.dart';
+import 'offer_marks.dart';
 import 'reader.dart';
 import 'scanner.dart';
 
@@ -29,6 +30,14 @@ Rect slotBounds(StashSlot slot, {required StashTab tab}) {
 // window DPI. Draw synchronously so a late frame cannot undo a mouse exit.
 class StashHighlight {
   static const _channel = MethodChannel('exile_check/stash');
+  static const _marks = MethodChannel('exile_check/offer_marks');
+
+  static OfferMarks? activeMarks;
+
+  static Future<void> clearOffers() {
+    activeMarks = null;
+    return _marks.invokeMethod<void>('clear');
+  }
 
   static Future<void> show(
     StashViewport? view,
@@ -36,10 +45,13 @@ class StashHighlight {
     required StashTab tab,
     QuadLayout? layout,
     int folderOffset = 0,
+    bool offers = false,
   }) async {
+    final channel = offers ? _marks : _channel;
     try {
       if (areas.isEmpty || view == null) {
-        await _channel.invokeMethod<void>('clear');
+        if (offers) activeMarks = null;
+        await channel.invokeMethod<void>('clear');
         return;
       }
       final scale = tab.grid
@@ -61,11 +73,19 @@ class StashHighlight {
       final left = region.left.toInt(), top = region.top.toInt();
       final stride = region.width.toInt(), rows = region.height.toInt();
       final pixels = Uint32List(stride * rows);
+      final marks = offers ? OfferMarks(view.window, view.height, boxes) : null;
       final stroke = math.max(2, (2 * scale).round());
       for (final box in boxes) {
         final width = box.width.toInt(), height = box.height.toInt();
         final start =
             (box.top.toInt() - top) * stride + box.left.toInt() - left;
+        if (marks != null) {
+          marks.visit(
+            box,
+            (x, y, color) => pixels[start + y * stride + x] = color,
+          );
+          continue;
+        }
         final corner = math.min(
           math.min(width, height) ~/ 3,
           (11 * scale).round(),
@@ -87,7 +107,8 @@ class StashHighlight {
           }
         }
       }
-      await _channel.invokeMethod<bool>('paint', [
+      if (offers) activeMarks = marks;
+      await channel.invokeMethod<bool>('paint', [
         view.window,
         left,
         top,

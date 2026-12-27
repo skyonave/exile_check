@@ -73,13 +73,16 @@ std::vector<Line> lines(const Frame& f, int edge) {
     int light = 0, dark = 0, right = 0;
     for (int dx = h / 220; dx < h / 6; ++dx) {
       const auto p = f.at(edge - dx, y);
-      if (paper(p)) ++light;
+      // Scrollable rows fade towards the edges of the parchment. Only
+      // relax the paper threshold inside a previously verified page.
+      if (p.rgbRed > 132 && p.rgbGreen > 114 && p.rgbBlue > 78 &&
+          p.rgbRed >= p.rgbBlue + 9 && p.rgbRed >= p.rgbGreen) ++light;
       if (ink(p)) {
         ++dark;
         if (dx < h / 24) ++right;
       }
     }
-    if (light > h / 18 && dark >= h / 250 && right > 0) {
+    if (light > h / 23 && dark >= h / 250 && right > 0) {
       if (!top) top = y;
       last = y;
     }
@@ -114,6 +117,11 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
   auto mix = [&hash](uint32_t x) { hash = (hash ^ x) * 16777619u; };
   mix(edge);
   mix(f.height);
+  // Long skill descriptions lose their last words at the scale used for
+  // short currency stacks. Keep one scale for the entire OCR bitmap.
+  const bool long_labels = std::count_if(rows.begin(), rows.end(), [&](const Line& line) {
+    return edge - line.left > f.height / 5;
+  }) * 2 > static_cast<int>(rows.size());
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& line = rows[i];
     mix(line.top);
@@ -121,8 +129,8 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
     const int end = edge - f.height / 250;
     // At 720p/768p glyphs have very few pixels. Enlarge them before OCR.
     const bool low_resolution = f.height < 900;
-    const double target = low_resolution ? 2400.0 : 1900.0;
-    const int cutoff = low_resolution ? 65 : 68;
+    const double target = low_resolution && !long_labels ? 2400.0 : 1900.0;
+    const int cutoff = low_resolution ? (long_labels ? 70 : 65) : 68;
     const double scale = std::min(target / f.height, (width - 20.0) / (end - line.left));
     const int length = static_cast<int>((end - line.left) * scale);
     const int depth = std::min(kPitch - 4, static_cast<int>((line.bottom - line.top) * scale));
@@ -162,11 +170,19 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
     if (!engine) continue;
     supported = true;
     auto read = engine.RecognizeAsync(bitmap).get();
+    // Windows sometimes splits "Skill Level 20:" and the skill name into
+    // separate text lines. Tabs separate languages, not parts of a reward.
+    std::vector<std::wstring> strips(rows.size());
     for (const auto& line : read.Lines()) {
       if (!line.Words().Size()) continue;
       const auto rect = line.Words().GetAt(0).BoundingRect();
       size_t i = static_cast<size_t>(rect.Y + rect.Height/2) / kPitch;
-      if (i < rows.size()) values[i] += L"\t" + std::wstring(line.Text());
+      if (i >= rows.size()) continue;
+      if (!strips[i].empty()) strips[i] += L' ';
+      strips[i] += line.Text();
+    }
+    for (size_t i = 0; i < strips.size(); ++i) {
+      if (!strips[i].empty()) values[i] += L"\t" + strips[i];
     }
   }
   if (!supported) return L"unsupported";

@@ -18,7 +18,7 @@ void main() {
   );
   const viewport = (window: 42, width: 2048, height: 1151);
   final time = DateTime(2026);
-  final quote = {'chaos': Quote(2, 'exalted', time)};
+  final quote = {'vaal': Quote(2, 'exalted', time)};
   const poll = Duration(milliseconds: 800);
 
   late LiveOffers live;
@@ -61,14 +61,17 @@ void main() {
       read: (capture, assets) async {
         reads++;
         return (
-          counts: {'chaos': roll},
+          counts: {'vaal': roll},
           pending: <Unresolved>[],
-          positions: <String, List<StashSlot>>{},
+          positions: {
+            'vaal': [(slot: 5, width: 1, height: 1)],
+          },
+          stackSizes: {5: roll},
         );
       },
       quote: (items) async => waiting == null ? quote : await waiting!.future,
       rates: () async =>
-          DivineRates({'exalted': 100, 'chaos': 10, 'divine': 1}, time),
+          DivineRates({'exalted': 20, 'chaos': 10, 'divine': 1}, time),
       league: () => 'League',
       visible: () async => visible,
       clear: () async {
@@ -82,6 +85,133 @@ void main() {
       },
     );
   });
+
+  testWidgets('overlay currency buttons reprice the same lots in place', (
+    tester,
+  ) async {
+    void select(String currency) => live.configure(
+      ritual: true,
+      vendor: false,
+      currency: currency,
+      minimum: 1,
+    );
+    select('exalted');
+    await tester.pump();
+    OfferOverlay.onCurrency(select);
+    addTearDown(() => OfferOverlay.onCurrency(null));
+    for (final (index, currency, value) in [
+      (0, 'divine', .1),
+      (1, 'chaos', 1.0),
+      (2, 'exalted', 2.0),
+    ]) {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'exile_check/offers',
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('currency', index),
+        ),
+        null,
+      );
+      await tester.pump();
+      expect(pages.last.currency, currency);
+      expect(pages.last.rows.single.value, value);
+      expect(pages.last.rows.single.valuable, isTrue);
+    }
+    expect(scans, 1);
+    expect(reads, 1);
+    expect(clears, 0);
+    live.dispose();
+  });
+
+  testWidgets(
+    'menu hides automatic scans and resumes with the chosen independent threshold',
+    (tester) async {
+      live.configure(ritual: true, vendor: false, currency: 'exalted');
+      await tester.pump();
+      expect(pages.single.rows.single.valuable, isFalse);
+      live.pause(true);
+      expect(visible, isFalse);
+      final before = scans;
+      live.configure(
+        ritual: true,
+        vendor: false,
+        currency: 'divine',
+        minimum: 1.5,
+        minimumCurrency: 'exalted',
+      );
+      await tester.pump(poll);
+      expect(scans, before);
+      live.pause(false);
+      await tester.pump();
+      expect(pages.last.rows.single.value, .1);
+      expect(pages.last.rows.single.valuable, isTrue);
+      expect(pages.last.minimumCurrency, 'exalted');
+      live.configure(
+        ritual: true,
+        vendor: false,
+        currency: 'divine',
+        minimumCurrency: 'chaos',
+      );
+      await tester.pump();
+      expect(pages.last.rows.single.valuable, isFalse);
+      live.dispose();
+    },
+  );
+
+  test(
+    'threshold applies to each offer in Chaos regardless of display currency',
+    () {
+      final rates = DivineRates({
+        'exalted': 200,
+        'chaos': 20,
+        'divine': 1,
+      }, time);
+      final StashRead read = (
+        counts: {'vaal': 11},
+        pending: [],
+        positions: {
+          'vaal': [
+            (slot: 2, width: 1, height: 1),
+            (slot: 3, width: 1, height: 1),
+            (slot: 9, width: 1, height: 1),
+          ],
+        },
+        stackSizes: {2: 3, 3: 3, 9: 5},
+      );
+      final prices = {'vaal': Quote(.1, 'divine', time)};
+      expect(live.minimum, 10);
+      for (final (currency, value) in [
+        ('divine', .5),
+        ('chaos', 10),
+        ('exalted', 100),
+      ]) {
+        final rows = priceOffers(
+          read,
+          prices,
+          rates,
+          currency,
+          live.minimum,
+        );
+        expect(rows.first.value, value);
+        expect(rows.where((r) => r.valuable).single.area.slot, 9);
+      }
+      expect(
+        priceOffers(read, prices, rates, 'divine', 0).any((r) => r.valuable),
+        isFalse,
+      );
+      expect(
+        priceOffers(read, prices, rates, 'divine', 6).every((r) => r.valuable),
+        isTrue,
+      );
+      expect(
+        priceOffers(read, prices, null, 'divine', 10).any((r) => r.valuable),
+        isFalse,
+      );
+      expect(
+        priceOffers(read, {}, rates, 'chaos', 10).any((r) => r.valuable),
+        isFalse,
+      );
+    },
+  );
 
   testWidgets(
     'automatic offers are opt-in and independent, refresh on reroll and clear on loss of focus',
@@ -99,7 +229,7 @@ void main() {
       roll = 3;
       await tester.pump(poll);
       expect(pages.last.rows.single.value, 6);
-      expect(clears, 1);
+      expect(clears, 0);
       tab = StashTab.favours;
       await tester.pump(poll);
       expect(visible, isFalse);
@@ -120,6 +250,34 @@ void main() {
       live.dispose();
     },
   );
+
+  testWidgets('Ritual replaces prices in place and skips identical results', (
+    tester,
+  ) async {
+    live.configure(ritual: true, vendor: false, currency: 'exalted');
+    await tester.pump();
+    expect(pages.single.rows.single.value, 2);
+    final next = waiting = Completer();
+    roll = 2;
+    await tester.pump(poll);
+    expect(visible, isTrue);
+    expect(pages, hasLength(1));
+    next.complete(quote);
+    await tester.pump();
+    expect(pages.last.rows.single.value, 4);
+    // Two changes before the first quote resolves, back to the same offers.
+    final outdated = waiting = Completer();
+    roll = 3;
+    await tester.pump(poll);
+    roll = 2;
+    waiting = null;
+    await tester.pump(poll);
+    outdated.complete(quote);
+    await tester.pump();
+    expect(pages, hasLength(2));
+    expect(clears, 0);
+    live.dispose();
+  });
 
   testWidgets('late quotes cannot overwrite a reroll or a disabled overlay', (
     tester,
@@ -145,14 +303,40 @@ void main() {
     live.dispose();
   });
 
+  testWidgets('pending prices cannot reopen a dismissed native window', (
+    tester,
+  ) async {
+    live.configure(ritual: true, vendor: false, currency: 'exalted');
+    await tester.pump();
+    final pending = waiting = Completer();
+    roll = 2;
+    await tester.pump(poll);
+    visible = false;
+    tab = null;
+    await tester.pump(poll);
+    pending.complete(quote);
+    await tester.pump();
+    expect(visible, isFalse);
+    expect(pages, hasLength(1));
+    live.dispose();
+  });
+
   testWidgets(
     'offer bitmap fits to the right of the grid and respects cancellation',
     (tester) async {
       const channel = MethodChannel('exile_check/offers');
+      const marks = MethodChannel('exile_check/offer_marks');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final calls = <List>[];
+      final frames = <MethodCall>[];
+      messenger.setMockMethodCallHandler(marks, (call) async {
+        frames.add(call);
+        return call.method == 'paint' ? true : null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(marks, null));
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'clear') return null;
         calls.add(call.arguments as List);
         return true;
       });
@@ -160,23 +344,50 @@ void main() {
       await tester.runAsync(() async {
         final OfferPrices page = (
           viewport: viewport,
-          tab: StashTab.vendor,
+          tab: StashTab.favours,
+          dx: 309,
+          dy: 150,
           assets: assets,
           currency: 'exalted',
           stale: false,
           pending: 1,
-          rows: [(id: 'chaos', quantity: 2, unit: 2, value: 4)],
+          minimum: 10,
+          minimumCurrency: 'chaos',
+          rows: [
+            (
+              id: 'chaos',
+              quantity: 10,
+              value: 100,
+              area: (slot: 86, width: 2, height: 1),
+              valuable: true,
+            ),
+            (
+              id: 'chaos',
+              quantity: 1,
+              value: 10,
+              area: (slot: 98, width: 1, height: 1),
+              valuable: false,
+            ),
+          ],
         );
         await OfferOverlay.paint(page, () => false, true);
         expect(calls, isEmpty);
+        expect(frames, isEmpty);
         await OfferOverlay.paint(page, () => true, false);
       });
+      final border = frames.single.arguments as List;
+      expect(border.sublist(0, 5), [42, 439, 677, 112, 56]);
+      final pixels = border[5] as Uint8List;
+      expect(pixels[3], 255);
+      expect(pixels[4 * (28 * 112 + 56) + 3], 0);
       final args = calls.single;
       expect(args.first, 42);
       expect(args[1], greaterThan(1024));
       expect(args[1] + args[3], lessThan(1340));
       expect((args[5] as Uint8List).length, args[3] * args[4] * 4);
-      expect(args.sublist(6), [2048, 1151]);
+      expect(args.sublist(6), [2048, 1151, 108, 6, 171, 32]);
+      await OfferOverlay.clear();
+      expect(frames.last.method, 'clear');
     },
   );
 }

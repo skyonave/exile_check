@@ -13,11 +13,18 @@ class StashSnapshot {
     final counts = {...read.counts};
     final pending = [...read.pending];
     final positions = {...read.positions};
+    final stackSizes = {...read.stackSizes};
     if (slot != null) {
       // The editor can resolve a stack from the catalogue outside the shortlist.
       if (id.isEmpty || quantity < 1 || !pending.remove(slot)) return this;
       positions[id] = [...?positions[id], slot.area];
+      stackSizes[slot.slot] = quantity;
       quantity += counts[id] ?? 0;
+    } else {
+      // Editing the total loses the original split between stacks.
+      for (final area in positions[id] ?? const <StashSlot>[]) {
+        stackSizes.remove(area.slot);
+      }
     }
     if (quantity > 0) {
       counts[id] = quantity;
@@ -29,6 +36,7 @@ class StashSnapshot {
       counts: counts,
       pending: pending,
       positions: positions,
+      stackSizes: stackSizes,
     ));
   }
 
@@ -109,6 +117,7 @@ class StashSnapshot {
         pending: pending,
         // The game window and its grid are only known for a live scan.
         positions: const {},
+        stackSizes: const {},
       ));
     } on IOException {
       return null;
@@ -129,6 +138,16 @@ class StashSnapshot {
 
 typedef StashRow = ({String id, int quantity, num? unit, num? value});
 
+num? stashUnit(String id, Quote? quote, DivineRates? rates, String target) =>
+    id == target
+    ? 1
+    : rates?.exchange(1, id, target) ??
+          (quote == null
+              ? null
+              : quote.currency == target
+              ? quote.value
+              : rates?.convert(quote, target));
+
 class StashSummary {
   StashSummary(
     Map<String, int> counts,
@@ -137,15 +156,7 @@ class StashSummary {
     String target,
   ) {
     for (final entry in counts.entries) {
-      final quote = quotes[entry.key];
-      final price = entry.key == target
-          ? 1
-          : rates?.exchange(1, entry.key, target) ??
-                (quote == null
-                    ? null
-                    : quote.currency == target
-                    ? quote.value
-                    : rates?.convert(quote, target));
+      final price = stashUnit(entry.key, quotes[entry.key], rates, target);
       final value = price == null ? null : price * entry.value;
       if (value != null) {
         total = (total ?? 0) + value;

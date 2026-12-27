@@ -12,6 +12,7 @@ typedef ScanPage = ({
   int hash,
   int edge,
   int height,
+  int skippedGems,
   List<RewardLine> lines,
 });
 
@@ -77,11 +78,14 @@ ScanPage parsePage(Scan scan, RewardReader reader) {
   final lines = scan.data.split('\n');
   final meta = lines.first.split(' ').map(int.parse).toList();
   final rewards = <RewardLine>[];
+  var skippedGems = 0;
   for (final line in lines.skip(1)) {
     final parts = line.split('\t');
     final items = reader.read(parts.skip(1));
     if (items.isNotEmpty) {
       rewards.add((y: int.parse(parts.first), rewards: items));
+    } else if (parts.skip(1).any(RewardReader.gemLabel)) {
+      skippedGems++;
     }
   }
   return (
@@ -89,6 +93,7 @@ ScanPage parsePage(Scan scan, RewardReader reader) {
     hash: meta[0],
     edge: meta[1],
     height: meta[2],
+    skippedGems: skippedGems,
     lines: rewards,
   );
 }

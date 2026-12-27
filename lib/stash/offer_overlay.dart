@@ -3,14 +3,39 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../market/ninja.dart';
+import 'highlight.dart';
 import 'live_offers.dart';
 import 'quad.dart';
+import 'reader.dart';
 
-// A separate click-through layer sits outside the captured cells so the
-// next scan never reads our own prices, including with desktop capture.
+// Only the currency strip receives clicks. The grid and rows stay click-through.
 class OfferOverlay {
   static const _channel = MethodChannel('exile_check/offers');
-  static Future<void> clear() => _channel.invokeMethod<void>('clear');
+  static const _units = {'divine': 'Div', 'chaos': 'Chaos', 'exalted': 'Ex'};
+
+  static void onCurrency(ValueChanged<String>? change) {
+    _channel.setMethodCallHandler(
+      change == null
+          ? null
+          : (call) async {
+              final index = call.arguments;
+              if (call.method == 'currency' &&
+                  index is int &&
+                  index >= 0 &&
+                  index < _units.length) {
+                change(_units.keys.elementAt(index));
+              }
+            },
+    );
+  }
+
+  static Future<void> clear() async {
+    await Future.wait([
+      _channel.invokeMethod<void>('clear'),
+      StashHighlight.clearOffers(),
+    ]);
+  }
+
   static Future<bool> visible() async =>
       await _channel.invokeMethod<bool>('visible') == true;
 
@@ -23,21 +48,20 @@ class OfferOverlay {
     final scale = QuadLayout.scale(view.height);
     final left = view.width ~/ 2 + (25 * scale).round();
     final top = (180 * scale).round();
-    const width = 284.0, line = 32.0;
-    const limit = 23;
-    final rows = page.rows.take(limit).toList();
-    final more = page.rows.length - rows.length;
-    final footer = [
-      if (more > 0) '+$more',
-      if (page.pending > 0)
-        en ? 'Review · ${page.pending}' : 'Уточнить · ${page.pending}',
-      if (page.stale) en ? 'Cached' : 'Из кэша',
-    ].join('   ·   ');
-    final height = 38 + line * rows.length + (footer.isEmpty ? 0 : 28);
+    const width = 286.0, header = 44.0, footer = 32.0;
+    const stripX = 108.0, stripY = 6.0, stripW = 171.0, stripH = 32.0;
+    const gold = Color(0xffffd78e),
+        muted = Color(0xffa4acb9),
+        white = Color(0xffe6e9ef);
+    final matched = page.rows.where((row) => row.valuable).length;
+    final threshold = page.minimum <= 0
+        ? (en ? 'Highlights off' : 'Подсветка выкл.')
+        : '≥ ${amount(page.minimum)} ${_units[page.minimumCurrency]}';
+    final rows = page.rows.take(23).toList();
     final icons = <String, ui.Image>{};
     try {
       await Future.wait(
-        {page.currency, for (final row in rows) row.id}.map((id) async {
+        {..._units.keys, for (final row in rows) row.id}.map((id) async {
           final asset = page.assets.byId(id);
           if (asset == null) return;
           final bytes = await rootBundle.load(asset.asset);
@@ -55,9 +79,29 @@ class OfferOverlay {
       if (!current()) return;
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder)..scale(scale);
-      const gold = Color(0xffebcc90),
-          muted = Color(0xffabb6c5),
-          white = Color(0xfff0f3f6);
+      TextPainter layout(
+        String label,
+        double maxWidth, {
+        Color color = white,
+        double size = 14,
+        bool bold = false,
+        int lines = 1,
+      }) => TextPainter(
+        textDirection: TextDirection.ltr,
+        maxLines: lines,
+        ellipsis: '…',
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            fontFamily: 'Segoe UI',
+            fontSize: size,
+            height: 1.16,
+            fontWeight: bold ? FontWeight.w600 : FontWeight.w400,
+            color: color,
+          ),
+        ),
+      )..layout(maxWidth: maxWidth);
+
       void text(
         String label,
         double x,
@@ -66,21 +110,15 @@ class OfferOverlay {
         Color color, {
         bool right = false,
         bool bold = false,
+        double size = 14,
       }) {
-        final painter = TextPainter(
-          textDirection: TextDirection.ltr,
-          maxLines: 1,
-          ellipsis: '…',
-          text: TextSpan(
-            text: label,
-            style: TextStyle(
-              fontFamily: 'Segoe UI',
-              fontSize: 14.5,
-              fontWeight: bold ? FontWeight.w600 : FontWeight.w400,
-              color: color,
-            ),
-          ),
-        )..layout(maxWidth: maxWidth);
+        final painter = layout(
+          label,
+          maxWidth,
+          color: color,
+          bold: bold,
+          size: size,
+        );
         painter.paint(
           canvas,
           Offset(right ? x - painter.width : x, y - painter.height / 2),
@@ -105,53 +143,129 @@ class OfferOverlay {
         );
       }
 
-      final bounds = RRect.fromRectAndRadius(
-        Rect.fromLTWH(.5, .5, width - 1, height - 1),
-        const Radius.circular(5),
+      void fill(double x, double y, double w, double h, Color color) {
+        canvas.drawRect(Rect.fromLTWH(x, y, w, h), Paint()..color = color);
+      }
+
+      final vendor = page.tab == StashTab.vendor;
+      fill(0, 0, width, header, const Color(0xff20242c));
+      text(
+        vendor ? (en ? 'Vendor' : 'Торговец') : (en ? 'Ritual' : 'Ритуал'),
+        12,
+        22,
+        92,
+        white,
+        size: 16,
+        bold: true,
       );
-      canvas.drawRRect(bounds, Paint()..color = const Color(0xf414171d));
-      canvas.drawRRect(
-        bounds,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..color = const Color(0xff535965),
-      );
-      text(en ? page.tab.en : page.tab.ru, 10, 19, 166, white, bold: true);
-      text('poe.ninja', width - 40, 19, 80, muted, right: true);
-      icon(page.currency, width - 20, 19, 22);
-      for (final (i, row) in rows.indexed) {
-        final y = 38 + line * i;
-        canvas.drawLine(
-          Offset(1, y),
-          Offset(width - 1, y),
-          Paint()..color = const Color(0xff2b313a),
+      const segment = stripW / 3;
+      fill(stripX, stripY, stripW, stripH, const Color(0xff11141a));
+      for (final (i, entry) in _units.entries.indexed) {
+        final x = stripX + segment * i;
+        final selected = entry.key == page.currency;
+        if (selected) {
+          fill(x, stripY, segment, stripH, const Color(0xff403423));
+          fill(x, stripY + stripH - 2, segment, 2, gold);
+        }
+        final label = layout(
+          entry.value,
+          38,
+          size: 12.5,
+          color: selected ? gold : muted,
+          bold: selected,
         );
+        final mid = x + (segment - label.width - 18) / 2;
+        icon(entry.key, mid + 8, 22, 16);
+        label.paint(canvas, Offset(mid + 18, 22 - label.height / 2));
+        label.dispose();
+      }
+      var y = header;
+      var drawn = 0;
+      for (final row in rows) {
         final item = page.assets.byId(row.id)!;
-        final center = y + line / 2;
-        icon(row.id, 19, center, 26);
         final name = en ? item.en : item.ru;
-        text(
-          row.quantity == 1 ? name : '${row.quantity}× $name',
-          37,
-          center,
-          155,
-          white,
-        );
-        text(
+        final price = layout(
           row.value == null ? '—' : amount(row.value!),
-          width - 10,
-          center,
-          80,
-          row.value == null
+          84,
+          color: row.value == null
               ? muted
-              : i == 0
+              : row.valuable
               ? gold
-              : const Color(0xff94dcca),
-          right: true,
+              : const Color(0xffa9e3d3),
+          size: 14.5,
           bold: true,
         );
+        final label = layout(
+          row.quantity == 1 ? name : '${row.quantity}× $name',
+          width - 63 - price.width,
+          lines: 2,
+          color: row.valuable ? gold : white,
+          bold: row.valuable,
+        );
+        final line = math.max(35.0, (label.height + 10).ceilToDouble());
+        if (y + line + footer + 28 > view.height / scale - 194) {
+          label.dispose();
+          price.dispose();
+          break;
+        }
+        final center = y + line / 2;
+        fill(
+          0,
+          y,
+          width,
+          line,
+          row.valuable
+              ? const Color(0xff30291f)
+              : drawn.isEven
+              ? const Color(0xfc16191f)
+              : const Color(0xfc191d24),
+        );
+        if (row.valuable) {
+          fill(1, y + 1, 3, line - 1, const Color(0xffedb760));
+        }
+        icon(row.id, 22, center, 26);
+        label.paint(canvas, Offset(42, center - label.height / 2));
+        price.paint(
+          canvas,
+          Offset(width - 11 - price.width, center - price.height / 2),
+        );
+        label.dispose();
+        price.dispose();
+        y += line;
+        drawn++;
       }
-      if (footer.isNotEmpty) text(footer, 10, height - 15, width - 20, gold);
+      final more = page.rows.length - drawn;
+      final notes = [
+        if (more > 0) '+$more',
+        if (page.pending > 0)
+          en ? 'Unclear · ${page.pending}' : 'Не распознано · ${page.pending}',
+        if (page.stale) en ? 'Cached' : 'Из кэша',
+      ];
+      if (notes.isNotEmpty) {
+        fill(0, y, width, 26, const Color(0xff16191f));
+        text(notes.join('    '), 12, y + 13, width - 24, muted, size: 12.5);
+        y += 26;
+      }
+      fill(0, y, width, footer, const Color(0xff20242c));
+      fill(0, y, width, 1, const Color(0xff363b43));
+      text(
+        en
+            ? 'Highlighted  $matched / ${page.rows.length}'
+            : 'Подсвечено  $matched / ${page.rows.length}',
+        12,
+        y + 16,
+        143,
+        matched > 0 ? gold : muted,
+        size: 13,
+      );
+      text(threshold, width - 11, y + 16, 125, muted, right: true, size: 13);
+      final height = y + footer;
+      canvas.drawRect(
+        Rect.fromLTWH(.5, .5, width - 1, height - 1),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = const Color(0xff494e58),
+      );
       final picture = recorder.endRecording();
       final image = await picture.toImage(
         (width * scale).ceil(),
@@ -177,10 +291,25 @@ class OfferOverlay {
         pixels,
         view.width,
         view.height,
+        (stripX * scale).round(),
+        (stripY * scale).round(),
+        (stripW * scale).round(),
+        (stripH * scale).round(),
       ]);
       if (shown != true && current()) {
         throw StateError('Offer overlay unavailable');
       }
+      if (!current()) return;
+      await StashHighlight.show(
+        view,
+        [
+          for (final row in page.rows)
+            if (row.valuable) row.area,
+        ],
+        tab: page.tab,
+        layout: QuadLayout(page.dx, page.dy, tab: page.tab),
+        offers: true,
+      );
     } finally {
       for (final icon in icons.values) {
         icon.dispose();

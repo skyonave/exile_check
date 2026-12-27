@@ -19,6 +19,13 @@ class RewardReader {
   }
 
   final _names = <String, Set<TradeAsset>>{};
+  // Cut skills must never inherit the price of an uncut gem of the same level.
+  static final _gem = RegExp(
+    r'^\s*(?:уро[вь]?ень\s+умения\s+\d{1,2}|умение|поддержка|'
+    r'skill\s+level\s+\d{1,2}|(?:level\s+\d{1,2}\s+)?(?:skill|support))\s*[:：]\s*(.+)$',
+    caseSensitive: false,
+  );
+  static bool gemLabel(String text) => _gem.hasMatch(text);
   static final _prefix = RegExp(
     r'(?<![а-яёa-z0-9])([0-9ilrtтз|]{1,4})\s*[xх×]\s*',
     caseSensitive: false,
@@ -111,6 +118,19 @@ class RewardReader {
   }
 
   List<Reward> read(Iterable<String> alternatives) {
+    final gems = alternatives.map(_gem.firstMatch).nonNulls;
+    if (gems.isNotEmpty) {
+      final matches = {
+        for (final m in gems)
+          if (RegExp(
+            r'^\s*(поддержка|support)\s*[:：]',
+            caseSensitive: false,
+          ).hasMatch(m[0]!))
+            for (final asset in _names[_key(m[1]!)] ?? const <TradeAsset>{})
+              if (asset.group == 'LineageSupportGems') asset,
+      };
+      return matches.length == 1 ? [(asset: matches.single, count: 1)] : [];
+    }
     var best = 100;
     List<Reward> chosen = [];
     var conflict = false;

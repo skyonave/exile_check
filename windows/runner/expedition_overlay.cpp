@@ -4,22 +4,34 @@
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
 #include <cstring>
+#include <memory>
 
 namespace {
 struct Layer {
   HWND window = nullptr;
   HWND game = nullptr;
+  HWND buttons = nullptr;
+  RECT strip{};
   POINT offset{};
   SIZE viewport{};
 
   void Clear() {
+    if (buttons) DestroyWindow(buttons);
+    buttons = nullptr;
     if (window) DestroyWindow(window);
     window = game = nullptr;
   }
 };
 
-Layer prices, highlight, offers;
+Layer prices, highlight, offers, offerMarks;
 HWND checker = nullptr;
+flutter::BinaryMessenger* overlayMessenger = nullptr;
+
+void MoveButtons(const POINT& origin) {
+  const auto& r = offers.strip;
+  SetWindowPos(offers.buttons, HWND_TOPMOST, origin.x + r.left, origin.y + r.top,
+               r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
 
 // During a stash review the checker itself normally has focus. Price tags
 // still require the game to be foreground, even if a review is open.
@@ -38,10 +50,37 @@ bool Locate(const Layer& layer, POINT& at) {
 }
 
 LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-  if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+  if (hwnd == offers.buttons) {
+    if (msg == WM_NCHITTEST) return HTCLIENT;
+    if (msg == WM_SETCURSOR) {
+      SetCursor(LoadCursorW(nullptr, IDC_HAND));
+      return TRUE;
+    }
+    if (msg == WM_LBUTTONDOWN) {
+      SetCapture(hwnd);
+      return 0;
+    }
+    if (msg == WM_LBUTTONUP && GetCapture() == hwnd) {
+      ReleaseCapture();
+      POINT at{};
+      RECT area{};
+      POINT click{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
+      if (overlayMessenger && Locate(offers, at) && GetClientRect(hwnd, &area) &&
+          PtInRect(&area, click)) {
+        const int index = static_cast<int>(click.x * 3 / area.right);
+        flutter::MethodChannel<flutter::EncodableValue> channel(
+            overlayMessenger, "exile_check/offers", &flutter::StandardMethodCodec::GetInstance());
+        channel.InvokeMethod("currency", std::make_unique<flutter::EncodableValue>(index));
+      }
+      return 0;
+    }
+  } else if (msg == WM_NCHITTEST) {
+    return HTTRANSPARENT;
+  }
   if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
   if (msg == WM_TIMER) {
     auto& layer = hwnd == highlight.window ? highlight :
+                  hwnd == offerMarks.window ? offerMarks :
                   hwnd == offers.window ? offers : prices;
     POINT origin{};
     if (!Locate(layer, origin)) {
@@ -53,6 +92,7 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       if (origin.x != previous.left || origin.y != previous.top) {
         SetWindowPos(hwnd, nullptr, origin.x, origin.y, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (layer.buttons) MoveButtons(origin);
       }
     }
     return 0;
@@ -62,7 +102,7 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 
 bool Paint(Layer& layer, const flutter::EncodableList& args) {
   const bool sized = &layer != &prices;
-  if (args.size() != (sized ? 8u : 6u)) return false;
+  if (args.size() != (&layer == &offers ? 12u : sized ? 8u : 6u)) return false;
   layer.game = reinterpret_cast<HWND>(args[0].LongValue());
   const int width = std::get<int>(args[3]), height = std::get<int>(args[4]);
   const auto& pixels = std::get<std::vector<uint8_t>>(args[5]);
@@ -89,6 +129,20 @@ bool Paint(Layer& layer, const flutter::EncodableList& args) {
         WS_EX_NOACTIVATE | WS_EX_TOPMOST, cls.lpszClassName, L"", WS_POPUP,
         0, 0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
     if (!layer.window || !SetTimer(layer.window, 1, 80, nullptr)) return false;
+    // A separate non-activating hit target leaves every other pixel
+    // click-through, including the list when it overlaps game controls.
+    if (&layer == &offers) {
+      layer.buttons = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW |
+          WS_EX_NOACTIVATE | WS_EX_TOPMOST, cls.lpszClassName, L"", WS_POPUP,
+          0, 0, 0, 0, layer.window, nullptr, cls.hInstance, nullptr);
+      if (!layer.buttons || !SetLayeredWindowAttributes(layer.buttons, 0, 1, LWA_ALPHA)) return false;
+    }
+  }
+  if (layer.buttons) {
+    const int x = std::get<int>(args[8]), y = std::get<int>(args[9]);
+    const int w = std::get<int>(args[10]), h = std::get<int>(args[11]);
+    if (w < 3 || h <= 0 || x < 0 || y < 0 || x > width - w || y > height - h) return false;
+    layer.strip = {x, y, x + w, y + h};
   }
   HDC memory = CreateCompatibleDC(nullptr);
   if (!memory) return false;
@@ -113,7 +167,10 @@ bool Paint(Layer& layer, const flutter::EncodableList& args) {
   }
   if (image) DeleteObject(image);
   DeleteDC(memory);
-  if (ok) ShowWindow(layer.window, SW_SHOWNOACTIVATE);
+  if (ok) {
+    ShowWindow(layer.window, SW_SHOWNOACTIVATE);
+    if (layer.buttons) MoveButtons(at);
+  }
   return ok;
 }
 
@@ -142,13 +199,17 @@ void RegisterLayer(flutter::BinaryMessenger* messenger, const char* channel_name
 void ClearGameOverlays() {
   prices.Clear();
   offers.Clear();
+  offerMarks.Clear();
   highlight.Clear();
+  overlayMessenger = nullptr;
   checker = nullptr;
 }
 
 void RegisterGameOverlays(flutter::BinaryMessenger* messenger, HWND owner) {
   checker = owner;
+  overlayMessenger = messenger;
   RegisterLayer(messenger, "exile_check/expedition", prices);
   RegisterLayer(messenger, "exile_check/offers", offers);
+  RegisterLayer(messenger, "exile_check/offer_marks", offerMarks);
   RegisterLayer(messenger, "exile_check/stash", highlight);
 }

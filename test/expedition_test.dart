@@ -215,7 +215,9 @@ void main() {
       scan: (prev) async {
         scans++;
         if (noFrame) throw MissingFrame();
-        if (frame != null && prev == 55) return (window: 1, data: 'same');
+        if (frame?.data.startsWith('$prev ') == true) {
+          return (window: frame!.window, data: 'same');
+        }
         return frame;
       },
       quote: (items) async {
@@ -233,6 +235,34 @@ void main() {
     );
   });
   tearDown(() => exp.dispose());
+
+  testWidgets(
+    'scroll past priced rows into unquoted skills without an OCR error',
+    (tester) async {
+      exp.configure(true, 'chaos');
+      await tester.pump();
+      expect(shown, 1);
+      frame = (
+        window: 1,
+        data: '56 541 1080\n190\t2x Divine Orb\n320\tУмение: Падение небес',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect([shown, cleared], [2, 1]);
+      frame = (
+        window: 1,
+        data:
+            '57 541 1080\n190\tУровень умения 20: Обмен анимой\n320\tПоддержка: Исцеляющие руны\n360\tSkill: Falling Sky',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(exp.status, ExpeditionStatus.noPrices);
+      expect([shown, cleared, lookups, exp.priced], [2, 2, 2, 0]);
+      frame = (window: 1, data: '58 541 1080\n340\t2x Divine Orb');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(exp.status, ExpeditionStatus.priced);
+      expect(shown, 3);
+      exp.configure(false, 'chaos');
+    },
+  );
 
   testWidgets('capture recovers, reopens on focus and logs only changes', (
     tester,
@@ -282,6 +312,43 @@ void main() {
       expect(scans, 3);
     },
   );
+  testWidgets('a single empty OCR frame does not blink the labels', (
+    tester,
+  ) async {
+    final reward = frame;
+    exp.configure(true, 'exalted');
+    await tester.pump();
+    frame = (window: 1, data: '');
+    await tester.pump(const Duration(milliseconds: 500));
+    frame = reward;
+    await tester.pump(const Duration(milliseconds: 500));
+    expect([shown, cleared], [1, 0]);
+    frame = (window: 1, data: '');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(cleared, 1);
+    exp.configure(false, 'exalted');
+  });
+  testWidgets('new rewards replace labels without clearing the same panel', (
+    tester,
+  ) async {
+    exp.configure(true, 'exalted');
+    await tester.pump();
+    expect(lastPrice, 600);
+    pending = Completer();
+    frame = (window: 1, data: '56 541 1080\n243\t3x Divine Orb');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(cleared, 0);
+    pending!.complete({'divine': Quote(1, 'divine', time)});
+    await tester.pump();
+    expect(lastPrice, 900);
+    expect(shown, 2);
+    expect(cleared, 0);
+    frame = (window: 1, data: '57 570 1080\n243\t3x Divine Orb');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(cleared, 1);
+    exp.configure(false, 'exalted');
+  });
   testWidgets('late price response cannot resurrect a closed page', (
     tester,
   ) async {
@@ -304,6 +371,8 @@ void main() {
       ShortcutTarget? rebinding;
       var closed = false;
       var ritual = false, vendor = false;
+      num minimum = 10;
+      var thresholdUnit = 'chaos';
       expect(shortcutLabel(scanShortcut(), true), 'Ctrl+Q');
       expect(shortcutCode(scanShortcut()), 81);
       final updates = UpdateController(() async {});
@@ -333,6 +402,12 @@ void main() {
               vendor: vendor,
               onRitual: (value) => ritual = value,
               onVendor: (value) => vendor = value,
+              minimum: minimum,
+              minimumCurrency: thresholdUnit,
+              onMinimum: (value, currency) {
+                minimum = value;
+                thresholdUnit = currency;
+              },
             ),
           ),
         ),
@@ -363,6 +438,26 @@ void main() {
         expect(vendor, id == 'auto-vendor');
         expect(exp.enabled, isFalse);
       }
+      for (final id in ['divine', 'chaos', 'exalted']) {
+        final button = find.byKey(ValueKey('auto-$id'));
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pump();
+        expect(exp.currency, id);
+        expect(exp.enabled, isFalse);
+      }
+      final threshold = find.byKey(const ValueKey('offer-minimum'));
+      await tester.ensureVisible(threshold);
+      expect(find.byType(ListView), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('threshold-exalted')));
+      expect(thresholdUnit, 'exalted');
+      expect(exp.currency, 'exalted');
+      await tester.enterText(threshold, '0,05');
+      expect(minimum, .05);
+      await tester.enterText(threshold, '35');
+      expect(minimum, 35);
+      await tester.enterText(threshold, '0');
+      expect(minimum, 0);
       await tester.tap(find.byIcon(Icons.close));
       expect(closed, isTrue);
       expect(tester.takeException(), isNull);

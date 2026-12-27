@@ -626,6 +626,30 @@ class StatIndex {
       }.intersection(_active);
       if (paired.isNotEmpty) options = paired.toList();
     }
+    // RU Trade currently labels *both* damage rolls as maximum Life.
+    // The corresponding cost/crit rolls still distinguish Life from Mana.
+    const lifeDamage = 'explicit.stat_1027889455';
+    const manaDamage = 'explicit.stat_3843734793';
+    if (options.length == 2 &&
+        options.contains(lifeDamage) &&
+        options.contains(manaDamage)) {
+      final companions = {
+        for (final line in filter.mod?.lines ?? const <StatLine>[])
+          ..._direct(_normal(line.template), 'explicit'),
+      };
+      final life =
+          companions.contains('explicit.stat_170426423') ||
+          companions.contains('explicit.stat_1920747151');
+      final mana =
+          companions.contains('explicit.stat_1367999357') ||
+          companions.contains('explicit.stat_772107001');
+      if (life != mana) return life ? lifeDamage : manaDamage;
+      if (!life &&
+          item?.rarity == Rarity.unique &&
+          keyOf(item!.title) == 'сфера мертвых') {
+        return lifeDamage;
+      }
+    }
     if (item != null && options.length > 1) {
       // Keystone jewels use a parameterised ID. Fixed keystones on other
       // equipment (e.g. Giant's Blood on gloves) have a standalone ID.

@@ -361,6 +361,10 @@ class _StashPanelState extends State<StashPanel> {
         'Нет кадра игры. Попробуй оконный режим без рамки',
         'No game image. Try borderless windowed mode',
       ),
+      StashError.tooltip => t(
+        'Убери курсор с предмета и повтори сканирование',
+        'Move the cursor off the item and scan again',
+      ),
       StashError.tab => t(
         'Вкладка не распознана. Открой тайник, торговца или дары ритуала и убери подсказки с ячеек.',
         'Tab not recognized. Open the stash, a vendor or Ritual Favours and move tooltips off the slots.',

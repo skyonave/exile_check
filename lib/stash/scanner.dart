@@ -11,8 +11,9 @@ import '../catalog/trade_assets.dart';
 import '../services/chat_bindings.dart';
 import 'reader.dart';
 import 'quad.dart';
+import 'offer_marks.dart';
 
-enum StashError { game, frame, tab }
+enum StashError { game, frame, tab, tooltip }
 
 typedef StashViewport = ({int window, int width, int height});
 typedef StashScan = ({StashTab tab, StashRead read});
@@ -42,6 +43,7 @@ class StashCapture {
           _width,
           viewport.height,
         );
+        if (layout?.hoveredOffer(frame) == true) throw StashError.tooltip;
         final result = tab.grid
             ? index!.read(frame, layout: layout)
             : frame.read(icons!, tab: tab, dy: special?.dy ?? 0);
@@ -253,48 +255,52 @@ OfferProbe? probeOffers(
   StashFrame frame,
   StashViewport viewport,
   Set<StashTab> enabled,
-  OfferSignature? previous,
-) {
-  final layout = QuadLayout.detect(frame, viewportWidth: viewport.width);
-  if (layout == null || !layout.tab.offers || !enabled.contains(layout.tab)) {
-    return null;
+  OfferSignature? previous, {
+  OfferMarks? marks,
+}) {
+  marks?.removeFrom(frame, viewport.window);
+  final title = QuadLayout.offerTitle(frame, viewport.width);
+  if (title == null || !enabled.contains(title.tab)) return null;
+  if (title.hoveredOffer(frame)) {
+    return previous != null &&
+            previous.viewport == viewport &&
+            previous.tab == title.tab
+        ? (signature: previous, capture: null)
+        : null;
   }
+  final layout = QuadLayout.detect(frame, offer: title);
+  if (layout == null) return null;
   final scale = QuadLayout.scale(viewport.height);
   final left = 18 + layout.dx, top = 135 + layout.dy;
   int pixel(int x, int y) =>
       4 *
       (((top + y) * scale).floor() * frame.width +
           ((left + x) * scale).floor());
-  // Both panels have a gold title plate. A grid alone can also belong to
-  // an unrelated menu. Ignore the text itself and check the sides.
   final p = frame.bgra;
-  var gold = 0;
-  final titleY = layout.tab == StashTab.vendor ? -73 : -121;
-  for (final dx in [-65, -56, 56, 65]) {
-    for (final dy in [-6, 0, 6]) {
-      final i = pixel(336 + dx, titleY + dy);
-      if (p[i + 2] > 150 && p[i + 1] > 115 && p[i + 2] > p[i] + 35) gold++;
-    }
-  }
-  if (gold < 5) return null;
   // Sample only the grid, not the tribute counter, animated scenery or
-  // overlay. Tolerate a few noisy pixels but catch a single changed stack.
+  // overlay. Require changes within one slot so scattered noise across
+  // the panel doesn't restart recognition while prices are pending.
   final samples = Uint8List(layout.tab.capacity * 14 * 14 * 3);
   final old = previous?.viewport == viewport && previous?.tab == layout.tab
       ? previous?.samples
       : null;
-  var changed = 0, n = 0;
+  final differences = Uint8List(layout.tab.capacity);
+  var changed = false, n = 0;
   for (var y = 2; y < layout.tab.rows * 56; y += 4) {
     for (var x = 2; x < 672; x += 4) {
       final k = pixel(x, y);
+      var different = false;
       for (var c = 0; c < 3; c++) {
         final v = samples[n] = p[k + c];
-        if (old != null && (old[n] - v).abs() > 20) changed++;
+        if (old != null && (old[n] - v).abs() > 20) different = true;
         n++;
+      }
+      if (different && ++differences[y ~/ 56 * layout.cells + x ~/ 56] >= 3) {
+        changed = true;
       }
     }
   }
-  if (old != null && changed < 6) return (signature: previous!, capture: null);
+  if (old != null && !changed) return (signature: previous!, capture: null);
   return (
     signature: (viewport: viewport, tab: layout.tab, samples: samples),
     capture: StashCapture(frame, viewport, detected: layout),
@@ -303,15 +309,17 @@ OfferProbe? probeOffers(
 
 Future<OfferProbe?> scanOffers(
   Set<StashTab> enabled,
-  OfferSignature? previous,
-) async {
+  OfferSignature? previous, {
+  OfferMarks? marks,
+}) async {
   final game = win.GetForegroundWindow();
   if (game.address == 0 || !isGameWindow(game)) return null;
   final window = game.address;
   final result = await Isolate.run(
     () => _withFrame(
       window,
-      (frame, viewport) => probeOffers(frame, viewport, enabled, previous),
+      (frame, viewport) =>
+          probeOffers(frame, viewport, enabled, previous, marks: marks),
     ),
   );
   return win.GetForegroundWindow().address == window ? result : null;

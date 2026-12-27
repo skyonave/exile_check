@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/market/market_http.dart';
 import 'package:exile_check/market/ninja.dart';
+import 'package:exile_check/stash/offer_marks.dart';
 import 'package:exile_check/stash/quad.dart';
 import 'package:exile_check/stash/quad_catalog.dart';
 import 'package:exile_check/stash/reader.dart';
@@ -68,6 +70,15 @@ void main() {
           }
           final icon = _icon(95, 150, 90);
           final index = QuadIndex()..add('belt', icon, 2, 1, unique: true);
+          index.add('currency', _icon(70, 80, 180), 1, 1, single: true);
+          for (var y = 1; y < 56; y++) {
+            for (var x = 1; x < 56; x++) {
+              final k = 4 * ((top + y) * width + left + x);
+              bytes[k] = 180;
+              bytes[k + 1] = 80;
+              bytes[k + 2] = 70;
+            }
+          }
           // The last real offer and the decoration directly below look alike.
           for (var y = (rows - 1) * 56 + 1; y < (rows + 1) * 56; y++) {
             for (var x = 561; x < 672; x++) {
@@ -86,7 +97,11 @@ void main() {
           expect(cap.layout!.dx, left - 18);
           expect(cap.layout!.dy, top - 135);
           final result = await cap.read(index: index);
-          expect(result.read.counts, {'belt': 1});
+          expect(result.read.counts, {
+            'belt': 1,
+            if (tab == StashTab.favours) 'currency': 1,
+          });
+          expect(result.read.pending, isEmpty);
           expect(result.read.positions['belt']!.single, (
             slot: rows * 12 - 2,
             width: 2,
@@ -94,6 +109,90 @@ void main() {
           ));
         }
       }
+    },
+  );
+  test(
+    'title resolves overlapping grids and a tooltip holds Ritual prices',
+    () async {
+      const viewport = (window: 42, width: 2048, height: _height);
+      const width = 1024;
+      final bytes = Uint8List(4 * width * _height);
+      final frame = StashFrame(bytes, width, _height);
+      void rect(int x, int y, int w, int h, int r, int g, int b) {
+        for (var j = y; j < y + h; j++) {
+          for (var i = x; i < x + w; i++) {
+            final k = 4 * (j * width + i);
+            bytes[k] = b;
+            bytes[k + 1] = g;
+            bytes[k + 2] = r;
+          }
+        }
+      }
+
+      // Both divider patterns pass the grid check in the same frame.
+      for (final (x, y, rows) in [(333, 294, 11), (328, 285, 10)]) {
+        for (var i = 1; i < 12; i++) {
+          rect(x + 56 * i, y, 1, 56 * rows, 24, 24, 24);
+        }
+        for (var j = 1; j < rows; j++) {
+          rect(x, y + 56 * j, 672, 1, 24, 24, 24);
+        }
+      }
+      const ritual = {StashTab.favours};
+      rect(580, 211, 180, 20, 213, 180, 65);
+      expect(StashCapture(frame, viewport).tab, StashTab.vendor);
+      expect(probeOffers(frame, viewport, ritual, null), isNull);
+      rect(580, 211, 180, 20, 0, 0, 0);
+      rect(580, 154, 180, 20, 213, 180, 65);
+      final first = probeOffers(frame, viewport, ritual, null)!;
+      expect(first.signature.tab, StashTab.favours);
+      expect(StashCapture(frame, viewport).layout!.dy, 150);
+      expect(first.capture!.layout!.dx, 310);
+      // A desktop capture includes the overlay. A game-only capture does not.
+      const box = Rect.fromLTWH(328, 285, 112, 112);
+      const marks = OfferMarks(42, _height, [box]);
+      final desktop = StashFrame(Uint8List.fromList(bytes), width, _height);
+      marks.removeFrom(desktop, 42);
+      expect(desktop.bgra[4 * (341 * width + 328)], 24);
+      marks.visit(box, (x, y, color) {
+        final k = 4 * ((285 + y) * width + 328 + x);
+        for (var c = 0; c < 3; c++) {
+          desktop.bgra[k + c] =
+              ((color >> (8 * c)) & 255) +
+              (desktop.bgra[k + c] * (255 - (color >> 24)) / 255).round();
+        }
+      });
+      final unmarked = probeOffers(
+        desktop,
+        viewport,
+        ritual,
+        first.signature,
+        marks: marks,
+      )!;
+      expect(unmarked.capture, isNull);
+      expect(desktop.bgra[4 * (341 * width + 328)], closeTo(24, 2));
+      rect(329, 678, 54, 54, 0, 36, 0);
+      expect(probeOffers(frame, viewport, ritual, null), isNull);
+      final held = probeOffers(frame, viewport, ritual, first.signature)!;
+      expect(held.capture, isNull);
+      expect(held.signature, same(first.signature));
+      await expectLater(
+        StashCapture(frame, viewport).read(index: QuadIndex()),
+        throwsA(StashError.tooltip),
+      );
+      rect(329, 678, 54, 54, 0, 0, 0);
+      for (var i = 0; i < 12; i++) {
+        rect(330 + 56 * i, 287, 1, 1, 180, 180, 180);
+      }
+      expect(
+        probeOffers(frame, viewport, ritual, first.signature)!.capture,
+        isNull,
+      );
+      rect(445, 740, 10, 12, 240, 240, 240);
+      expect(
+        probeOffers(frame, viewport, ritual, first.signature)!.capture,
+        isNotNull,
+      );
     },
   );
   test(

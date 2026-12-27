@@ -212,6 +212,7 @@ void main() {
     final file = File('${dir.path}/snapshot.json');
     final initial = StashSnapshot(time, (
       counts: {'a': 2},
+      stackSizes: const <int, int>{},
       positions: const <String, List<StashSlot>>{},
       pending: [
         (slot: 49, count: 3, candidates: ['a', 'b'], width: 1, height: 1),
@@ -279,6 +280,7 @@ void main() {
                         tab: StashTab.quad,
                         read: (
                           counts: {'divine': 7},
+                          stackSizes: const <int, int>{},
                           positions: const <String, List<StashSlot>>{},
                           pending: <Unresolved>[],
                         ),
@@ -288,6 +290,7 @@ void main() {
                       tab: StashTab.currency,
                       read: (
                         counts: {'divine': 83, 'chaos': 25},
+                        stackSizes: const <int, int>{},
                         positions: {
                           'divine': [
                             (slot: 20, width: 1, height: 1),

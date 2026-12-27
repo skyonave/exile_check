@@ -58,6 +58,7 @@ class Expedition extends ChangeNotifier {
   ExpeditionStatus status = ExpeditionStatus.off;
   String currency = 'exalted';
   bool _enabled = false, _polling = false;
+  bool _missedRows = false;
   bool get enabled => _enabled;
   int _revision = 0;
   Timer? _timer;
@@ -78,10 +79,11 @@ class Expedition extends ChangeNotifier {
     if (enabled) unawaited(_poll());
   }
 
-  void _reset() {
+  void _reset({bool keepOverlay = false}) {
     ++_revision;
+    _missedRows = false;
     _retry = null;
-    if (_page != null) unawaited(clear());
+    if (_page != null && !keepOverlay) unawaited(clear());
     _page = null;
   }
 
@@ -94,15 +96,26 @@ class Expedition extends ChangeNotifier {
   Future<void> _poll() async {
     if (!_enabled || _polling) return;
     _polling = true;
-    if (_lastLeague != league() ||
-        (_retry?.isBefore(DateTime.now()) ?? false)) {
+    if (_lastLeague != league()) {
       _reset();
       _lastLeague = league();
     }
     final run = _revision;
     try {
-      final result = await scan(_page?.hash ?? 0);
+      final refresh = _retry?.isBefore(DateTime.now()) ?? false;
+      final result = await scan(refresh ? 0 : _page?.hash ?? 0);
       if (!_enabled || _revision != run) return;
+      // A single unreadable OCR frame during hover isn't a closed window.
+      // Losing focus (null) still removes the labels immediately.
+      if (result != null &&
+          result.data.isEmpty &&
+          result.window == _page?.window &&
+          status == ExpeditionStatus.priced &&
+          !_missedRows) {
+        _missedRows = true;
+        return;
+      }
+      _missedRows = false;
       if (result == null || result.data.isEmpty) {
         _event(result == null ? 'waiting for game' : 'frame without rows');
         _reset();
@@ -112,12 +125,32 @@ class Expedition extends ChangeNotifier {
           _status(ExpeditionStatus.waiting);
         }
       } else if (result.data != 'same') {
-        _reset();
-        final page = _page = parsePage(result, _reader);
+        final page = parsePage(result, _reader);
+        final previous = _page;
+        _reset(
+          keepOverlay:
+              page.lines.isNotEmpty &&
+              previous != null &&
+              previous.window == page.window &&
+              previous.height == page.height &&
+              previous.edge == page.edge &&
+              previous.lines.length == page.lines.length &&
+              page.lines.indexed.every(
+                (entry) =>
+                    (entry.$2.y - previous.lines[entry.$1].y).abs() <=
+                    page.height ~/ 300,
+              ),
+        );
+        _page = page;
         final rows = '\n'.allMatches(result.data).length;
         _event('rows=$rows matched=${page.lines.length}');
         if (page.lines.isEmpty) {
-          _status(ExpeditionStatus.unknown);
+          priced = 0;
+          _status(
+            page.skippedGems > 0
+                ? ExpeditionStatus.noPrices
+                : ExpeditionStatus.unknown,
+          );
         } else {
           _status(ExpeditionStatus.reading);
           unawaited(_price(page, _revision));
@@ -178,6 +211,7 @@ class Expedition extends ChangeNotifier {
             : const Duration(minutes: 2),
       );
       if (tags.isEmpty) {
+        unawaited(clear());
         _event('no quotes');
         _status(ExpeditionStatus.noPrices);
         return;
@@ -190,6 +224,7 @@ class Expedition extends ChangeNotifier {
       }
     } catch (error, stack) {
       if (!current()) return;
+      unawaited(clear());
       diagnostics.error('expedition-price', error, stack);
       _status(ExpeditionStatus.error);
       _retry = DateTime.now().add(const Duration(seconds: 5));

@@ -571,6 +571,42 @@ Corrupted''')
       }
     },
   );
+  test('Russian Trade duplicates Life and Mana damage on non-channelling skills', () {
+    const damage =
+        '#% увеличение урона от чар неподдерживаемыми умениями за каждые 100 максимума здоровья';
+    const lifeCrit =
+        '#% увеличение шанса критического удара чарами неподдерживаемыми умениями за каждые 100 максимума здоровья';
+    const manaCrit =
+        'Не-поддерживаемые умения имеют #% увеличение шанса критического удара чарами за каждые 100 максимума маны';
+    final index = StatIndex([
+      {'id': 'explicit.stat_3843734793', 'text': damage},
+      {'id': 'explicit.stat_1027889455', 'text': damage},
+      {'id': 'explicit.stat_170426423', 'text': lifeCrit},
+      {'id': 'explicit.stat_1367999357', 'text': manaCrit},
+    ]);
+    for (final (name, crit, stat, critStat) in [
+      ('Сфера мёртвых', lifeCrit, 1027889455, 170426423),
+      ('Другой фокус', manaCrit, 3843734793, 1367999357),
+    ]) {
+      final item = parse('''Класс предмета: Фокусы
+Редкость: Уникальный
+$name
+Священный фокус
+--------
+{ Уникальное свойство — Чары }
+${crit.replaceFirst('#', '1')}
+${damage.replaceFirst('#', '7')}''').item;
+      final f = Criterion.from(item).singleWhere((f) => f.id == 'explicit')
+        ..enabled = true;
+      final query = buildQuery(item, item.baseType!, [f], index)['query'];
+      final filters = query['stats'].single['filters'] as List;
+      expect(filters.map((f) => f['id']), [
+        'explicit.stat_$critStat',
+        'explicit.stat_$stat',
+      ]);
+      expect(filters.last['value'], {'min': 7});
+    }
+  });
   test(
     'Spirit matches either identical Trade ID with the selected bounds and source',
     () {

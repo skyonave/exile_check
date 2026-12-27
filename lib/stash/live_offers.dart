@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import '../catalog/trade_assets.dart';
 import '../market/ninja.dart';
 import '../services/diagnostics.dart';
@@ -6,14 +7,60 @@ import 'reader.dart';
 import 'scanner.dart';
 import 'summary.dart';
 
+typedef PricedOffer = ({
+  String id,
+  int quantity,
+  num? value,
+  StashSlot area,
+  bool valuable,
+});
+
+List<PricedOffer> priceOffers(
+  StashRead read,
+  Map<String, Quote> quotes,
+  DivineRates? fx,
+  String currency,
+  num minimum, {
+  String minimumCurrency = 'chaos',
+}) {
+  final rows = <PricedOffer>[];
+  for (final entry in read.positions.entries) {
+    final id = entry.key;
+    final unit = stashUnit(id, quotes[id], fx, currency);
+    final comparison = stashUnit(id, quotes[id], fx, minimumCurrency);
+    for (final area in entry.value) {
+      final quantity = read.stackSizes[area.slot]!;
+      rows.add((
+        id: id,
+        quantity: quantity,
+        area: area,
+        value: unit == null ? null : unit * quantity,
+        valuable:
+            minimum > 0 &&
+            comparison != null &&
+            comparison * quantity >= minimum,
+      ));
+    }
+  }
+  rows.sort((a, b) {
+    final price = (b.value ?? -1).compareTo(a.value ?? -1);
+    return price != 0 ? price : a.area.slot.compareTo(b.area.slot);
+  });
+  return rows;
+}
+
 typedef OfferPrices = ({
   StashViewport viewport,
   StashTab tab,
   TradeAssets assets,
-  List<StashRow> rows,
+  List<PricedOffer> rows,
+  int dx,
+  int dy,
   String currency,
   bool stale,
   int pending,
+  num minimum,
+  String minimumCurrency,
 });
 
 // One foreground poll for both icon grids. OCR and the manual review's
@@ -43,11 +90,18 @@ class LiveOffers {
 
   Set<StashTab> _enabled = const {};
   String _currency = 'exalted';
+  static const defaultMinimum = 10;
+  String _minimumCurrency = 'chaos';
+  String get minimumCurrency => _minimumCurrency;
+  num _minimum = defaultMinimum;
+  num get minimum => _minimum;
   String? _league;
   OfferSignature? _page;
   DateTime? _retry;
   Timer? _timer;
-  bool _polling = false, _shown = false;
+  bool _polling = false;
+  OfferPrices? _shown;
+  ({StashRead read, Map<String, Quote> quotes, DivineRates? fx})? _priced;
   int _revision = 0;
 
   bool enabled(StashTab tab) => _enabled.contains(tab);
@@ -56,37 +110,95 @@ class LiveOffers {
     required bool ritual,
     required bool vendor,
     required String currency,
+    num? minimum,
+    String? minimumCurrency,
   }) {
+    final threshold = minimum ?? _minimum;
+    final unit = minimumCurrency ?? _minimumCurrency;
     if (enabled(StashTab.favours) == ritual &&
         enabled(StashTab.vendor) == vendor &&
+        _minimum == threshold &&
+        _minimumCurrency == unit &&
         _currency == currency) {
+      return;
+    }
+    final previous = _shown;
+    final priced = _priced;
+    if (previous != null &&
+        priced != null &&
+        _league == league() &&
+        enabled(StashTab.favours) == ritual &&
+        enabled(StashTab.vendor) == vendor &&
+        _minimum == threshold &&
+        _minimumCurrency == unit) {
+      // Changing the unit doesn't change the grid, thresholds or quote age.
+      _currency = currency;
+      unawaited(
+        _render(
+          previous.viewport,
+          previous.tab,
+          previous.dx,
+          previous.dy,
+          previous.assets,
+          priced.read,
+          priced.quotes,
+          priced.fx,
+          ++_revision,
+          reprice: true,
+        ),
+      );
       return;
     }
     _enabled = {if (ritual) StashTab.favours, if (vendor) StashTab.vendor};
     _currency = currency;
+    _minimum = threshold;
+    _minimumCurrency = unit;
     _timer?.cancel();
     _reset();
     if (_enabled.isNotEmpty) unawaited(_poll());
   }
 
-  void _reset() {
-    _revision++;
-    _retry = null;
+  bool _paused = false;
+
+  // A desktop capture includes the settings window over the offer grid.
+  void pause(bool paused) {
+    if (_paused == paused) return;
+    _paused = paused;
+    _timer?.cancel();
+    _reset();
+    if (!paused && _enabled.isNotEmpty) unawaited(_poll());
+  }
+
+  void _hide() {
     if (_page != null) unawaited(clear());
+    _shown = null;
+    _priced = null;
+  }
+
+  void _reset({bool keepOverlay = false}) {
+    _revision++;
+    _priced = null;
+    _retry = null;
+    if (!keepOverlay) _hide();
     _page = null;
-    _shown = false;
   }
 
   Future<void> _poll() async {
-    if (_enabled.isEmpty || _polling) return;
+    if (_paused || _enabled.isEmpty || _polling) return;
     _polling = true;
     var delay = const Duration(milliseconds: 750);
-    final run = _revision;
+    var run = _revision;
     try {
+      if (_shown != null && !await visible()) {
+        if (run != _revision) return;
+        // The native window disappeared while a replacement may be pending.
+        // Invalidate it before waiting for a fresh capture.
+        _reset(keepOverlay: true);
+        _shown = null;
+        run = _revision;
+      }
       final refresh =
-          _league != league() ||
-          (_retry?.isBefore(DateTime.now()) ?? false) ||
-          (_shown && !await visible());
+          _league != league() || (_retry?.isBefore(DateTime.now()) ?? false);
       if (run != _revision) return;
       final result = await scan(_enabled, refresh ? null : _page);
       if (run != _revision) return;
@@ -97,7 +209,14 @@ class LiveOffers {
       delay = const Duration(milliseconds: 420);
       final capture = result.capture;
       if (capture == null) return;
-      _reset();
+      // Replace the bitmap in place when only the contents have changed.
+      // A new revision still invalidates outstanding prices from a reroll.
+      _reset(
+        keepOverlay:
+            _league == league() &&
+            _page?.viewport == result.signature.viewport &&
+            _page?.tab == result.signature.tab,
+      );
       _league = league();
       _page = result.signature;
       unawaited(_update(capture, _revision));
@@ -108,7 +227,7 @@ class LiveOffers {
       if (error is! StashError) diagnostics.error('offers-scan', error, stack);
     } finally {
       _polling = false;
-      if (_enabled.isNotEmpty) _timer = Timer(delay, _poll);
+      if (!_paused && _enabled.isNotEmpty) _timer = Timer(delay, _poll);
     }
   }
 
@@ -118,12 +237,50 @@ class LiveOffers {
       final assets = await catalog();
       if (!current()) return;
       final result = await read(capture, assets);
-      if (!current() || result.counts.isEmpty && result.pending.isEmpty) return;
+      if (!current()) return;
+      if (result.counts.isEmpty && result.pending.isEmpty) {
+        _hide();
+        return;
+      }
       final items = result.counts.keys.map(assets.byId).whereType<TradeAsset>();
       final quotes = await quote(items);
       if (!current()) return;
-      DivineRates? fx;
-      if (quotes.values.any((q) => q.currency != _currency)) {
+      await _render(
+        capture.viewport,
+        capture.tab,
+        capture.layout!.dx,
+        capture.layout!.dy,
+        assets,
+        result,
+        quotes,
+        null,
+        run,
+      );
+    } catch (error, stack) {
+      if (!current()) return;
+      _hide();
+      diagnostics.error('offers-prices', error, stack);
+      _retry = DateTime.now().add(const Duration(seconds: 5));
+    }
+  }
+
+  Future<void> _render(
+    StashViewport viewport,
+    StashTab tab,
+    int dx,
+    int dy,
+    TradeAssets assets,
+    StashRead result,
+    Map<String, Quote> quotes,
+    DivineRates? fx,
+    int run, {
+    bool reprice = false,
+  }) async {
+    bool current() => _revision == run && _league == league();
+    try {
+      if (fx == null &&
+          ((_minimum > 0 && _currency != _minimumCurrency) ||
+              quotes.values.any((q) => q.currency != _currency))) {
         try {
           fx = await rates();
         } on Exception {
@@ -131,24 +288,50 @@ class LiveOffers {
         }
       }
       if (!current()) return;
-      final summary = StashSummary(result.counts, quotes, fx, _currency);
-      _retry = DateTime.now().add(
-        summary.missing == 0
-            ? const Duration(hours: 4)
-            : const Duration(minutes: 2),
+      final rows = priceOffers(
+        result,
+        quotes,
+        fx,
+        _currency,
+        _minimum,
+        minimumCurrency: _minimumCurrency,
       );
-      await paint((
-        viewport: capture.viewport,
-        tab: capture.tab,
+      final missing =
+          rows.any((row) => row.value == null) ||
+          (_minimum > 0 && _currency != _minimumCurrency && fx == null);
+      final retry = DateTime.now().add(
+        missing ? const Duration(minutes: 2) : const Duration(hours: 4),
+      );
+      if (!reprice || _retry == null || retry.isBefore(_retry!)) _retry = retry;
+      final OfferPrices page = (
+        viewport: viewport,
+        tab: tab,
         assets: assets,
-        rows: summary.rows,
+        rows: rows,
+        dx: dx,
+        dy: dy,
         currency: _currency,
+        minimum: _minimum,
+        minimumCurrency: _minimumCurrency,
         stale: quotes.values.any((q) => q.stale) || fx?.stale == true,
         pending: result.pending.length,
-      ), current);
-      if (current()) _shown = true;
+      );
+      _priced = (read: result, quotes: quotes, fx: fx);
+      final old = _shown;
+      if (old != null &&
+          old.currency == page.currency &&
+          old.dx == page.dx &&
+          old.dy == page.dy &&
+          old.stale == page.stale &&
+          old.pending == page.pending &&
+          listEquals(old.rows, page.rows)) {
+        return;
+      }
+      await paint(page, current);
+      if (current()) _shown = page;
     } catch (error, stack) {
       if (!current()) return;
+      _hide();
       diagnostics.error('offers-prices', error, stack);
       _retry = DateTime.now().add(const Duration(seconds: 5));
     }

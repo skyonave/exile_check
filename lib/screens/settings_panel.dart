@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/shortcut.dart';
 import '../services/update_controller.dart';
 import '../services/release_updates.dart';
@@ -30,21 +31,78 @@ class SettingsPanel extends StatelessWidget {
     required this.vendor,
     required this.onRitual,
     required this.onVendor,
+    required this.minimum,
+    required this.minimumCurrency,
+    required this.onMinimum,
   });
   final Expedition expedition;
   final bool ritual, vendor;
   final ValueChanged<bool> onRitual, onVendor;
+  final num minimum;
+  final String minimumCurrency;
+  final void Function(num, String) onMinimum;
   final UpdateController updates;
   final VoidCallback onClose, onDrag, onChat, onStash;
   final ValueChanged<ShortcutTarget> onBind;
   final void Function(bool, String) onConfigure;
   final String menuKey, itemKey, scanKey, league;
 
+  static final _number = RegExp(r'^\d{0,6}([.,]\d{0,4})?$');
+  static num _parse(String text) =>
+      num.tryParse(text.replaceAll(',', '.')) ?? 0;
+
+  Widget _thresholdField() => SizedBox(
+    width: 100,
+    height: 36,
+    child: TextFormField(
+      key: const ValueKey('offer-minimum'),
+      initialValue: minimum.toString().replaceAll('.', ','),
+      textAlign: TextAlign.right,
+      style: const TextStyle(
+        fontSize: 16,
+        color: _gold,
+      ),
+      keyboardType: const TextInputType.numberWithOptions(
+        decimal: true,
+      ),
+      inputFormatters: [
+        TextInputFormatter.withFunction(
+          (old, next) =>
+              _number.hasMatch(next.text) && _parse(next.text) <= 999999
+              ? next
+              : old,
+        ),
+      ],
+      decoration: const InputDecoration(
+        isDense: true,
+        hintText: '0',
+        filled: true,
+        fillColor: Color(0xff0f1217),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: 9,
+          vertical: 9,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(
+            color: Color(0xff525c6a),
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: _gold),
+        ),
+      ),
+      onChanged: (v) => onMinimum(
+        _parse(v),
+        minimumCurrency,
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final t = context.tr;
     Widget row(String title, Widget action) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
       child: Row(
         children: [
           Expanded(child: Text(title, style: const TextStyle(fontSize: 16))),
@@ -52,35 +110,98 @@ class SettingsPanel extends StatelessWidget {
         ],
       ),
     );
+    const units = {'divine': 'Div', 'chaos': 'Chaos', 'exalted': 'Ex'};
     Widget toggle(
       String id,
       String label,
       bool enabled,
       ValueChanged<bool> change,
-    ) => row(
-      label,
-      DeskButton(
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              enabled ? Icons.check_box : Icons.check_box_outline_blank,
-              size: 20,
-              color: enabled ? _teal : _muted,
-            ),
-            const SizedBox(width: 7),
-            Text(
-              enabled ? t('Включено', 'Enabled') : t('Выключено', 'Disabled'),
-              style: TextStyle(
+    ) => Expanded(
+      child: Semantics(
+        checked: enabled,
+        child: DeskButton(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                enabled ? Icons.check_box : Icons.check_box_outline_blank,
+                size: 19,
                 color: enabled ? _teal : _muted,
-                fontWeight: FontWeight.w600,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: enabled ? _teal : _muted,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          () => change(!enabled),
+          key: ValueKey(id),
+        ),
+      ),
+    );
+    Widget currencyPicker(
+      String selected,
+      String prefix,
+      ValueChanged<String> choose,
+    ) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final entry in units.entries)
+          Semantics(
+            selected: selected == entry.key,
+            child: Container(
+              width: 78,
+              decoration: BoxDecoration(
+                color: selected == entry.key
+                    ? const Color(0xff393226)
+                    : const Color(0xff1d222b),
+                border: Border(
+                  bottom: BorderSide(
+                    width: 2,
+                    color: selected == entry.key
+                        ? _gold
+                        : const Color(0xff333a44),
+                  ),
+                ),
+              ),
+              child: DeskButton(
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Image.asset(
+                      context.ui!.assets.byId(entry.key)!.asset,
+                      width: 18,
+                      height: 18,
+                    ),
+                    const SizedBox(width: 3),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          entry.value,
+                          style: TextStyle(
+                            color: selected == entry.key ? _gold : _muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                () => choose(entry.key),
+                key: ValueKey('$prefix-${entry.key}'),
               ),
             ),
-          ],
-        ),
-        () => change(!enabled),
-        key: ValueKey(id),
-      ),
+          ),
+      ],
     );
     Widget section(String label) => Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -162,7 +283,7 @@ class SettingsPanel extends StatelessWidget {
                 final on = expedition.enabled;
                 final status = switch (expedition.status) {
                   ExpeditionStatus.off => t(
-                    'Захват экрана выключен',
+                    'Автоматические цены выключены',
                     'Screen capture is off',
                   ),
                   ExpeditionStatus.waiting => t(
@@ -178,7 +299,7 @@ class SettingsPanel extends StatelessWidget {
                     'Last scan · ${expedition.priced} priced',
                   ),
                   ExpeditionStatus.noPrices => t(
-                    'Нет котировок для этих наград',
+                    'Для видимых наград нет цен на poe.ninja',
                     'No quotes for these rewards',
                   ),
                   ExpeditionStatus.unknown => t(
@@ -198,130 +319,166 @@ class SettingsPanel extends StatelessWidget {
                     'Scan failed. Retrying…',
                   ),
                 };
-                return ListView(
-                  padding: EdgeInsets.zero,
-                  children: [
-                    section(t('Горячие клавиши', 'Shortcuts')),
-                    row(
-                      t('Проверка цены', 'Price check'),
-                      key(itemKey, ShortcutTarget.item),
-                    ),
-                    row(t('Меню', 'Menu'), key(menuKey, ShortcutTarget.menu)),
-                    row(
-                      t('Команды чата', 'Chat commands'),
-                      DeskButton(
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(t('Настроить', 'Configure')),
-                            const Icon(
-                              Icons.chevron_right,
-                              size: 18,
-                              color: _muted,
-                            ),
-                          ],
-                        ),
-                        onChat,
-                      ),
-                    ),
-                    section(
-                      t(
-                        'Тайник, торговцы и ритуал',
-                        'Stash, vendors and Ritual',
-                      ),
-                    ),
-                    row(
-                      t('Сканирование', 'Scanning'),
-                      Row(
+                return LayoutBuilder(
+                  builder: (_, box) => FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      width: box.maxWidth.clamp(450.0, double.infinity),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          key(scanKey, ShortcutTarget.scan),
-                          DeskButton(
+                          section(t('Горячие клавиши', 'Shortcuts')),
+                          row(
+                            t('Проверка цены', 'Price check'),
+                            key(itemKey, ShortcutTarget.item),
+                          ),
+                          row(
+                            t('Меню', 'Menu'),
+                            key(menuKey, ShortcutTarget.menu),
+                          ),
+                          row(
+                            t('Команды чата', 'Chat commands'),
+                            DeskButton(
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(t('Настроить', 'Configure')),
+                                  const Icon(
+                                    Icons.chevron_right,
+                                    size: 18,
+                                    color: _muted,
+                                  ),
+                                ],
+                              ),
+                              onChat,
+                            ),
+                          ),
+                          row(
+                            t('Сканирование', 'Scanning'),
                             Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  t('Открыть', 'Open'),
-                                  style: const TextStyle(color: _gold),
-                                ),
-                                const Icon(
-                                  Icons.chevron_right,
-                                  size: 18,
-                                  color: _muted,
+                                key(scanKey, ShortcutTarget.scan),
+                                DeskButton(
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        t('Открыть', 'Open'),
+                                        style: const TextStyle(color: _gold),
+                                      ),
+                                      const Icon(
+                                        Icons.chevron_right,
+                                        size: 18,
+                                        color: _muted,
+                                      ),
+                                    ],
+                                  ),
+                                  onStash,
                                 ),
                               ],
                             ),
-                            onStash,
+                          ),
+                          section(t('Автоматические цены', 'Automatic prices')),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: Row(
+                              children: [
+                                toggle(
+                                  'auto-expedition',
+                                  t('Экспедиция', 'Expedition'),
+                                  on,
+                                  (value) =>
+                                      onConfigure(value, expedition.currency),
+                                ),
+                                toggle(
+                                  'auto-ritual',
+                                  t('Ритуал', 'Ritual'),
+                                  ritual,
+                                  onRitual,
+                                ),
+                                toggle(
+                                  'auto-vendor',
+                                  t('Торговец', 'Vendor'),
+                                  vendor,
+                                  onVendor,
+                                ),
+                              ],
+                            ),
+                          ),
+                          row(
+                            t('Цены в игре', 'Display prices in'),
+                            currencyPicker(
+                              expedition.currency,
+                              'auto',
+                              (id) => onConfigure(on, id),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          section(
+                            t(
+                              'Подсветка в Ритуале и у торговца',
+                              'Ritual and vendor highlights',
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          row(
+                            t('Лоты от', 'Offers from'),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _thresholdField(),
+                                const SizedBox(width: 10),
+                                currencyPicker(
+                                  minimumCurrency,
+                                  'threshold',
+                                  (id) => onMinimum(minimum, id),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 5, 14, 6),
+                            child: Text(
+                              t(
+                                'Валюта порога выбирается отдельно. 0 отключает подсветку.',
+                                'Threshold currency is independent. Set 0 to disable highlights.',
+                              ),
+                              style: const TextStyle(
+                                color: _muted,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              on
+                                  ? t(
+                                      'Экспедиция · $status',
+                                      'Expedition · $status',
+                                    )
+                                  : ritual || vendor
+                                  ? t(
+                                      'Цены появятся после закрытия меню. Кадры остаются на ПК.',
+                                      'Close settings to see prices. Frames stay on this PC.',
+                                    )
+                                  : status,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: on ? _teal : _muted,
+                              ),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    section(t('Автоматические цены', 'Automatic prices')),
-                    toggle(
-                      'auto-expedition',
-                      t('Экспедиция · реликт', 'Expedition · remnant'),
-                      on,
-                      (value) => onConfigure(value, expedition.currency),
-                    ),
-                    toggle(
-                      'auto-ritual',
-                      t('Ритуал · дары', 'Ritual · favours'),
-                      ritual,
-                      onRitual,
-                    ),
-                    toggle(
-                      'auto-vendor',
-                      t('Торговец', 'Vendor'),
-                      vendor,
-                      onVendor,
-                    ),
-                    row(
-                      t('Валюта', 'Currency'),
-                      DeskMenu(
-                        expedition.currency,
-                        {
-                          'exalted': t('Экзальты', 'Exalted'),
-                          'chaos': t('Хаосы', 'Chaos'),
-                          'divine': t('Диваны', 'Divine'),
-                        },
-                        (v) => onConfigure(on, v),
-                        icon: (id) => Image.asset(
-                          context.ui!.assets.byId(id)!.asset,
-                          width: 22,
-                          height: 22,
-                        ),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
-                      child: Text(
-                        t(
-                          'Цены обновляются без хоткея, пока PoE 2 в фокусе. Кадры обрабатываются локально.',
-                          'Prices refresh automatically while PoE 2 has focus. Frames are processed locally.',
-                        ),
-                        style: const TextStyle(color: _muted, fontSize: 14),
-                      ),
-                    ),
-                    if (on || !ritual && !vendor)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 5,
-                        ),
-                        child: Text(
-                          on
-                              ? t(
-                                  'Экспедиция · $status',
-                                  'Expedition · $status',
-                                )
-                              : status,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: on ? _teal : _muted,
-                          ),
-                        ),
-                      ),
-                  ],
+                  ),
                 );
               },
             ),
