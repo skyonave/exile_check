@@ -156,17 +156,48 @@ void main() {
     expect(saved!.single.command, '/help');
     expect(shortcutLabel(saved!.single.key, true), 'F7');
   });
+  testWidgets('a sold-out first page still allows loading the next lots', (
+    tester,
+  ) async {
+    final pages = LotPages(
+      ['11'],
+      (ids) async => [
+        Listing(12, 'chaos', 'seller11', null, {'ilvl': 82}),
+      ],
+    );
+    final result = Results(11, const [], more: pages);
+    expect(result.hasListings, isTrue);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LotTable(
+            result.lots,
+            'Gloves',
+            selected: const {},
+            original: const {},
+            more: pages,
+          ),
+        ),
+      ),
+    );
+    expect(pages.extra, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('more-lots')));
+    await tester.pumpAndSettle();
+    expect(find.text('seller11'), findsOneWidget);
+    expect(result.hasListings, isTrue);
+    expect(result.average(null), isNull);
+  });
   testWidgets(
     'wheel loads another page when all rows fit, without changing the mean',
     (tester) async {
       Listing lot(int i) => Listing(i, 'chaos', 'seller$i', null, {'ilvl': 82});
-      final lots = [for (var i = 1; i <= 20; i++) lot(i)];
+      final lots = [for (var i = 1; i <= 10; i++) lot(i)];
       var loads = 0;
-      final pages = LotPages(['21', '22'], (ids) async {
+      final pages = LotPages(['11', '12'], (ids) async {
         loads++;
         return ids.map((s) => lot(int.parse(s))).toList();
       });
-      final result = Results(22, lots, more: pages);
+      final result = Results(12, lots, more: pages);
       await tester.binding.setSurfaceSize(const Size(500, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
@@ -191,9 +222,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('seller22'), findsOneWidget);
+      expect(find.text('seller12'), findsOneWidget);
       expect(loads, 1);
-      expect(result.average(null)!.value, 10.5);
+      expect(result.average(null)!.value, 5.5);
       await tester.binding.setSurfaceSize(const Size(500, 260));
       await tester.pumpAndSettle();
       await tester.sendEventToBinding(
@@ -204,7 +235,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        tester.getBottomLeft(find.text('seller22')).dy,
+        tester.getBottomLeft(find.text('seller12')).dy,
         lessThanOrEqualTo(260),
       );
       expect(loads, 1);

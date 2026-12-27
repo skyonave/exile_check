@@ -746,7 +746,7 @@ class ItemScreenState extends State<ItemScreen> {
         ),
     ];
     final controls = <Widget>[
-      if (results != null && results.lots.isNotEmpty)
+      if (results != null && results.hasListings)
         DeskMenu(
           _display,
           {
@@ -990,6 +990,9 @@ class ItemScreenState extends State<ItemScreen> {
     },
   );
   Widget _offers(DivineRates? rates) {
+    if (_error case MarketPause pause) {
+      return Center(child: TradeCountdown(pause));
+    }
     if (_busy) {
       return const Align(
         alignment: Alignment.topCenter,
@@ -1036,7 +1039,7 @@ class ItemScreenState extends State<ItemScreen> {
         );
       }
     }
-    if (result != null && result.lots.isNotEmpty) {
+    if (result != null && result.hasListings) {
       return LotTable(
         result.lots,
         _uniqueName ?? widget.check!.item.title,

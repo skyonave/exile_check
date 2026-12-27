@@ -6,6 +6,7 @@ import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/market/ninja.dart';
 import 'package:exile_check/screens/stash_panel.dart';
 import 'package:exile_check/screens/ui.dart';
+import 'package:exile_check/stash/digits.dart';
 import 'package:exile_check/stash/reader.dart';
 import 'package:exile_check/stash/scanner.dart';
 import 'package:exile_check/stash/summary.dart';
@@ -19,6 +20,42 @@ void main() {
   final assets = TradeAssets.fromJson(
     File('assets/artwork/trade.json').readAsStringSync(),
   );
+
+  test('Full HD fragment counts ignore facets and include top-aligned digits', () {
+    // Quantised stack labels from the 1080p Fragments tab. Each group
+    // starts at the top left of the 56 x 18 patch read by the scanner.
+    const labels = [
+      '............................... .................................... ................',
+      '............................... .................................... ................',
+      '................7ea77ab6....... ......2dfb.....9fe5.....1afe2....... ......beeb......',
+      '......8e5.......7f87efffc5..... .....9fa9ff...fe8ff6....feaffe...... .....bfa7ff.....',
+      '....6ffffe....457c52defffc..... .....37..ff..cf...ff...ff...ff....28 .....69..ff.....',
+      '....af..df..6de969..fffffe2...1 .........ff..ff...af6..fa...9f8..cd9 .........fd.....',
+      '........9f.1fe9548.4ccbaaa78bca .........ff..ff...3f9.6f7...1fc.2b73 ........ff......',
+      '........cf..aaaaa714dcdecdcbdba ........8f9..ff...5f8.df5....cc..577 .......8ff7.....',
+      '........fd..6bdcb2.1dcffcccac96 ........ff...7ffffff6.9f9.2..fb..38c .........ff5....',
+      '.......ef..3adc52...b9cdbabbb76 .......fc.....1fe.4f7..fd...9f..39df .........afa....',
+      '......4f3.1bff8.....a668999a955 ......fa..........de...ff3..ff.3feed .........ef8....',
+      '.....5d4...6df6.....98557889943 .....9fffff9.....5f6....ffbff..bfdca ........2ff.....',
+      '.....ff413..8e9.....7b86789aa73 .............7b9cf8..d5..8d...affea4 .....2acff1.....',
+      '...3.998aa516ed3....7a988999a73 ..............bff7..df3.....3cffda5. .....6d93.......',
+      '..13........6bc4....7889aa97763 ...................9f9..1..2dca94... ................',
+      '..3745..5899997.....43787797763 ..................8fc1...23a8485.... ................',
+      '..347...4788ac6.......32123563. ..............4798ac5..226dd1483.... ................',
+      '..333...47679b7.....49a7665542. .............4b9a8551.6d99d5.2...... ................',
+    ];
+    final patches = List.generate(3, (_) => Uint8List(56 * 18));
+    for (final (y, line) in labels.indexed) {
+      for (final (slot, row) in line.split(' ').indexed) {
+        for (var x = 0; x < row.length; x++) {
+          patches[slot][y * 56 + x] = '.123456789abcdef'.indexOf(row[x]) * 17;
+        }
+      }
+    }
+    expect(patches.map((p) => stackSize(p, fragments: true)), [2, 290, 3]);
+    expect(StashTab.fragments.sockets[19].$3, 'head-of-the-king');
+    expect(StashTab.fragments.dimensions(19), (112, 56));
+  });
 
   test('fixed slots map to bundled trade assets', () {
     for (final tab in StashTab.values.where((t) => !t.grid)) {

@@ -225,7 +225,14 @@ void main() {
       );
       final result = await t.search(check, 'League Name', filters);
       await t.search(check, 'League Name', filters);
+      expect(
+        calls,
+        3,
+      ); // Stats, search and one page. The repeat uses the cache.
+      expect(result.more!.available, isTrue);
+      await result.more!.next();
       expect(calls, 4);
+      expect(result.more!.available, isFalse);
       expect(result.total, 49);
       expect(result.link?.pathSegments, [
         'ru',
@@ -967,43 +974,52 @@ ${damage.replaceFirst('#', '7')}''').item;
     }
   });
 
-  test('two batches of ten preserve order and ignore the 21st price', () async {
-    var fetches = 0;
-    final trade = Trade(
-      cache((url, {body, etag}) async {
-        if (body != null) {
+  test(
+    'only fetch the first ten until requested and keep their mean',
+    () async {
+      var fetches = 0;
+      final trade = Trade(
+        cache((url, {body, etag}) async {
+          if (body != null) {
+            return Reply({
+              'id': 'test',
+              'total': 60,
+              'result': List.generate(60, (i) => '$i'),
+            });
+          }
+          final ids = url.pathSegments.last.split(',');
+          expect(ids, List.generate(10, (i) => '${10 * fetches + i}'));
+          fetches++;
           return Reply({
-            'id': 'test',
-            'total': 60,
-            'result': List.generate(60, (i) => '$i'),
-          });
-        }
-        final ids = url.pathSegments.last.split(',');
-        expect(ids, List.generate(10, (i) => '${10 * fetches + i}'));
-        fetches++;
-        return Reply({
-          'result': [
-            for (final id in ids.reversed)
-              {
-                'id': id,
-                'item': {'name': 'item$id'},
-                'listing': {
-                  'price': {'currency': 'exalted', 'amount': int.parse(id) + 1},
+            'result': [
+              for (final id in ids.reversed)
+                {
+                  'id': id,
+                  'item': {'name': 'item$id'},
+                  'listing': {
+                    'price': {
+                      'currency': 'exalted',
+                      'amount': int.parse(id) + 1,
+                    },
+                  },
                 },
-              },
-          ],
-        });
-      }),
-    );
-    final results = await trade.search(fixture('gloves'), 'Standard', []);
-    expect(fetches, 2);
-    expect(results.lots.map((l) => l.price), List.generate(20, (i) => i + 1));
-    expect(results.average(null), (
-      value: 10.5,
-      count: 20,
-      currency: 'exalted',
-    ));
-  });
+            ],
+          });
+        }),
+      );
+      final results = await trade.search(fixture('gloves'), 'Standard', []);
+      expect(fetches, 1);
+      expect(results.total, 60);
+      expect(results.lots.map((l) => l.price), List.generate(10, (i) => i + 1));
+      const mean = (value: 5.5, count: 10, currency: 'exalted');
+      expect(results.average(null), mean);
+      final pages = results.more!;
+      await pages.next();
+      expect(fetches, 2);
+      expect(pages.extra.map((l) => l.price), List.generate(10, (i) => i + 11));
+      expect(results.average(null), mean);
+    },
+  );
 
   test(
     'converts only comparable lots and never changes the original prices',

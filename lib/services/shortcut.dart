@@ -6,6 +6,15 @@ import 'package:win32/win32.dart' as win;
 
 enum ShortcutTarget { item, menu, scan }
 
+bool _pressed(int code) => win.GetAsyncKeyState(code) & 0x8000 != 0;
+
+bool keepCheckerOpen(HotKey key, {bool Function(int) down = _pressed}) {
+  final modifiers = key.modifiers ?? const [];
+  return down(win.VK_CONTROL) ||
+      (modifiers.contains(HotKeyModifier.alt) && down(win.VK_MENU)) ||
+      (modifiers.contains(HotKeyModifier.shift) && down(win.VK_SHIFT));
+}
+
 HotKey pressedShortcut(PhysicalKeyboardKey physical) => HotKey(
   key: physical,
   modifiers: [

@@ -12,6 +12,41 @@ const _gold = Color(0xffe7c487);
 const _muted = Color(0xffa3abb9);
 const _green = Color(0xff8adbc0);
 
+class TradeCountdown extends StatelessWidget {
+  const TradeCountdown(this.pause, {super.key});
+  final MarketPause pause;
+
+  @override
+  Widget build(BuildContext context) {
+    int remaining() =>
+        (pause.until.difference(DateTime.now()).inMicroseconds / 1000000)
+            .ceil();
+    final seconds = remaining();
+    return StreamBuilder<int>(
+      initialData: seconds,
+      stream: seconds <= 0
+          ? null
+          : Stream.periodic(
+              const Duration(seconds: 1),
+              (_) => remaining(),
+            ).take(seconds),
+      builder: (context, tick) {
+        final left = tick.data ?? seconds;
+        return Text(
+          left <= 0
+              ? context.tr('Можно повторить запрос', 'Ready to retry')
+              : context.tr(
+                  '${pause.message} · $left с',
+                  '${pause.english} · ${left}s',
+                ),
+          style: const TextStyle(fontSize: 14, color: _gold),
+          textAlign: TextAlign.center,
+        );
+      },
+    );
+  }
+}
+
 String age(BuildContext context, DateTime? time) {
   if (time == null) return '—';
   final diff = DateTime.now().difference(time);
@@ -581,6 +616,7 @@ class LotTable extends StatefulWidget {
 class _LotTableState extends State<LotTable> {
   final _scroll = ScrollController();
   bool _loading = false, _failed = false;
+  MarketPause? _pause;
   Future<void> _next() async {
     final page = widget.more;
     if (page == null || !page.available || _loading) return;
@@ -588,10 +624,12 @@ class _LotTableState extends State<LotTable> {
     setState(() {
       _loading = true;
       _failed = false;
+      _pause = null;
     });
     try {
       await page.next();
-    } on Exception {
+    } on Exception catch (error) {
+      if (error is MarketPause) _pause = error;
       _failed = true;
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -672,7 +710,8 @@ class _LotTableState extends State<LotTable> {
   }
 
   Widget _row(Listing? lot, double width) {
-    final exchange = widget.lots.first.stock != null;
+    final first = widget.lots.firstOrNull ?? widget.more?.extra.firstOrNull;
+    final exchange = first?.stock != null;
     final labels = {
       'dps': 'DPS',
       'pdps': 'pDPS',
@@ -828,23 +867,25 @@ class _LotTableState extends State<LotTable> {
                           child: SizedBox(
                             height: 32,
                             child: Center(
-                              child: Text(
-                                _loading
-                                    ? context.tr('Загрузка…', 'Loading…')
-                                    : _failed
-                                    ? context.tr(
-                                        'Повторить загрузку',
-                                        'Retry loading',
-                                      )
-                                    : context.tr(
-                                        'Ещё лоты ↓',
-                                        'More listings ↓',
+                              child: _pause != null
+                                  ? TradeCountdown(_pause!)
+                                  : Text(
+                                      _loading
+                                          ? context.tr('Загрузка…', 'Loading…')
+                                          : _failed
+                                          ? context.tr(
+                                              'Повторить загрузку',
+                                              'Retry loading',
+                                            )
+                                          : context.tr(
+                                              'Ещё лоты ↓',
+                                              'More listings ↓',
+                                            ),
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        color: _gold,
                                       ),
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  color: _gold,
-                                ),
-                              ),
+                                    ),
                             ),
                           ),
                         );

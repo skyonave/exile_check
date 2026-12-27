@@ -409,7 +409,10 @@ class _AppState extends State<App> with WindowListener {
 
   bool _busy = false;
   bool _dragging = false;
-  late final _autoHide = OverlayAutoHide(_close);
+  late final _autoHide = OverlayAutoHide(
+    _close,
+    keepOpen: () => keepCheckerOpen(_key),
+  );
 
   void _configure(
     bool enabled,

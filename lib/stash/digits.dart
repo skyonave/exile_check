@@ -20,18 +20,28 @@ const _rows = [
   '......... .... ....... 122.... .....21.. .221... ........ ....... ........ .2221....',
 ];
 const _advance = [10, 6, 8, 8, 9, 8, 9, 8, 9, 9];
+List<List<int>> _glyph(Iterable<String> rows) => [
+  for (final row in rows)
+    [0, for (final c in row.codeUnits) c == 46 ? 0 : (c - 48) * 85, 0],
+];
 final _glyphs = List.generate(
   10,
-  (digit) => [
-    for (final row in _rows)
-      [
-        0,
-        for (final c in row.split(' ')[digit].codeUnits)
-          c == 46 ? 0 : (c - 48) * 85,
-        0,
-      ],
-  ],
+  (digit) => (digit, _glyph(_rows.map((row) => row.split(' ')[digit]))),
 );
+
+// At small scales the foot of a two fades into the background. Match both
+// rasterisations so its curved top isn't mistaken for a seven.
+final _smallGlyphs = [
+  ..._glyphs,
+  (
+    2,
+    _glyph(
+      '....... ..121.. 133333. 21..133 .....33 .....33 .....32 '
+              '....23. ...13.. ...3... ..3.... .332211 ....... .......'
+          .split(' '),
+    ),
+  ),
+];
 
 // Input is a 56x18 luminance patch, starting at (-26,-26) from slot centre.
 int? stackSize(
@@ -39,18 +49,22 @@ int? stackSize(
   bool lowResolution = false,
   bool quad = false,
   bool compact = false,
+  bool fragments = false,
   int tier = 1,
 }) {
+  final templates = fragments && lowResolution ? _smallGlyphs : _glyphs;
   var value = 0;
   var left = 4;
   var top = 2;
   for (var n = 0; n < (quad ? 3 : 5); n++) {
-    var score = 0.0, digit = -1, x0 = 0, y0 = 0;
-    for (var d = n == 0 ? 1 : 0; d < 10; d++) {
-      final mask = _glyphs[d];
+    var score = 0.0, best = -1, x0 = 0, y0 = 0;
+    // Full HD fragment rows can start flush with the top of the patch.
+    final minY = fragments && n == 0 ? 0 : math.max(0, top - 1);
+    for (var d = n == 0 ? 1 : 0; d < templates.length; d++) {
+      final mask = templates[d].$2;
       for (var x = left - 1; x <= left + 2; x++) {
         if (x + mask[0].length > 56) continue;
-        for (var y = math.max(0, top - 1); y <= math.min(4, top + 1); y++) {
+        for (var y = minY; y <= math.min(4, top + 1); y++) {
           var dot = 0, energy = 0, target = 0;
           for (var j = 0; j < mask.length; j++) {
             final row = mask[j];
@@ -75,12 +89,32 @@ int? stackSize(
           final adjusted = match - (x == left + 2 ? 0.03 : 0);
           if (adjusted > score) {
             score = adjusted;
-            digit = d;
+            best = d;
             x0 = x;
             y0 = y;
           }
         }
       }
+    }
+    if (best < 0) break;
+    final (digit, glyph) = templates[best];
+    // The light facets of a crisis fragment look like extra digits, but
+    // lack the dark outline around the white stack text.
+    if (fragments && n > 0 && score >= .54 && score < .80) {
+      var ink = 0, background = 0, strokes = 0, blanks = 0;
+      for (var j = 0; j < glyph.length; j++) {
+        for (var i = 0; i < glyph[j].length; i++) {
+          final pixel = patch[(y0 + j) * 56 + x0 + i - 1];
+          if (glyph[j][i] == 0) {
+            background += pixel;
+            blanks++;
+          } else if (glyph[j][i] >= 170) {
+            ink += pixel;
+            strokes++;
+          }
+        }
+      }
+      if (ink / strokes < 3 * background / blanks) break;
     }
     // At small scales an ambiguous trailing digit can change the total tenfold.
     if (lowResolution && score >= .54 && score < .66) return null;

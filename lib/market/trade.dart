@@ -258,6 +258,8 @@ class Listing {
 
 /// Additional rows are fetched only on demand. They never enter the price sample.
 class LotPages {
+  static const pageSize = 10;
+
   LotPages(this._ids, this._fetch);
   final List<String> _ids;
   final Future<List<Listing>> Function(List<String>) _fetch;
@@ -269,7 +271,7 @@ class LotPages {
       _pending ??= _load().whenComplete(() => _pending = null);
   Future<void> _load() async {
     if (!available) return;
-    final chunk = _ids.skip(_offset).take(10).toList();
+    final chunk = _ids.skip(_offset).take(pageSize).toList();
     extra.addAll(await _fetch(chunk));
     _offset += chunk.length;
   }
@@ -289,7 +291,7 @@ class Results {
     String display = '',
   ]) {
     final prices = lots
-        .take(20)
+        .take(LotPages.pageSize)
         .where((l) => l.price.isFinite && l.price > 0 && l.currency.isNotEmpty)
         .toList();
     if (prices.isEmpty) return null;
@@ -319,6 +321,10 @@ class Results {
   }
 
   final LotPages? more;
+  bool get hasListings =>
+      lots.isNotEmpty ||
+      more?.available == true ||
+      more?.extra.isNotEmpty == true;
   final Set<String> statIds;
   final int total;
   final List<Listing> lots;
@@ -347,7 +353,7 @@ class Trade {
     if (active != null) return active;
     _probes.removeWhere((_, until) => !until.isAfter(cache.now()));
     if (_probes.containsKey(key)) return;
-    final task = _request(url, reference, league, limit: 10).then((
+    final task = _request(url, reference, league, paginate: false).then((
       sample,
     ) async {
       await _remember(sample, aliases);
@@ -567,7 +573,7 @@ class Trade {
     Uri url,
     Json body,
     String league, {
-    int limit = 20,
+    bool paginate = true,
   }) async {
     final ticket = ++_scheduled;
     if (_lastPost case final last?) {
@@ -617,7 +623,7 @@ class Trade {
       );
     }
     final ids = data
-        .take(limit == 20 ? 100 : limit)
+        .take(paginate ? 100 : LotPages.pageSize)
         .whereType<String>()
         .where((s) => RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(s))
         .toSet()
@@ -649,24 +655,16 @@ class Trade {
           .toList());
     }
 
-    final lots = <Listing>[];
-    var offset = 0;
-    while (offset < ids.length && offset < limit && ticket == _scheduled) {
-      final chunk = ids.skip(offset).take(10).toList();
-      try {
-        lots.addAll(await fetchBatch(chunk));
-        offset += chunk.length;
-      } on Exception {
-        if (lots.isEmpty) rethrow;
-        break;
-      }
-    }
+    final first = ids.take(LotPages.pageSize).toList();
+    final lots = first.isEmpty || ticket != _scheduled
+        ? <Listing>[]
+        : await fetchBatch(first);
     return Results(
       total,
       lots,
       link: link,
-      more: limit == 20 && offset < ids.length
-          ? LotPages(ids.skip(offset).toList(), fetchBatch)
+      more: paginate && ticket == _scheduled && first.length < ids.length
+          ? LotPages(ids.skip(first.length).toList(), fetchBatch)
           : null,
       statIds: rows(object(body['query'])['stats'])
           .where(

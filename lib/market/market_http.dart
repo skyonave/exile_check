@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
+import 'trade_limits.dart';
 
 typedef Json = Map<String, dynamic>;
 Json object(Object? value) => value is Json ? value : const {};
@@ -49,6 +50,18 @@ class MarketError implements Exception {
   }
 }
 
+class MarketPause extends MarketError {
+  MarketPause(String source, this.until, {this.preventive = false, int? status})
+    : super(
+        preventive ? 'Trade · близко к лимиту' : '$source · пауза',
+        status,
+        preventive ? 'Trade · approaching rate limit' : '$source · paused',
+      );
+
+  final DateTime until;
+  final bool preventive;
+}
+
 class Reply {
   const Reply(
     this.data, {
@@ -67,21 +80,40 @@ Future<Object?> _decode(String text) =>
     Isolate.run<Object?>(() => jsonDecode(text));
 
 class MarketHttp {
+  MarketHttp({DateTime Function()? clock}) : _now = clock ?? DateTime.now;
+
+  final DateTime Function() _now;
+  final _limits = TradeLimits();
+  Future<void> _tradeReady = Future.value();
   final _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
     ..maxConnectionsPerHost = 2
     ..userAgent = 'ExileCheck/0.1 (Windows; personal price checker)';
   final _pause = <String, DateTime>{};
 
-  Future<Reply> send(Uri url, {Json? body, String? etag}) async {
-    final source = url.host == 'poe.ninja' ? 'poe.ninja' : 'Trade';
-    final wait = _pause[source]?.difference(DateTime.now()).inSeconds ?? 0;
-    if (wait > 0) {
-      throw MarketError(
-        '$source · повтори через $wait с',
-        null,
-        '$source · retry in ${wait}s',
-      );
+  Future<Reply> send(Uri url, {Json? body, String? etag}) {
+    if (url.host == 'poe.ninja') return _send('poe.ninja', url, body, etag);
+    // Check the previous response before dispatching another Trade request.
+    // Never queue requests for automatic replay after a cooldown.
+    final next = Completer<void>();
+    final ready = _tradeReady;
+    _tradeReady = next.future;
+    return ready
+        .then((_) => _send('Trade', url, body, etag))
+        .whenComplete(next.complete);
+  }
+
+  Future<Reply> _send(String source, Uri url, Json? body, String? etag) async {
+    final now = _now();
+    final blocked = _pause[source];
+    if (blocked != null && blocked.isAfter(now)) {
+      throw MarketPause(source, blocked);
+    }
+    if (source == 'Trade') {
+      final until = _limits.pauseUntil(url);
+      if (until != null && until.isAfter(now)) {
+        throw MarketPause(source, until, preventive: true);
+      }
     }
     HttpClientRequest? request;
     try {
@@ -97,6 +129,10 @@ class MarketHttp {
         }
         final res = await req.close();
         final status = res.statusCode;
+        if (source == 'Trade' &&
+            (status == 200 || status == 304 || status == 400)) {
+          _limits.observe(url, res.headers, _now());
+        }
         final age = RegExp(
           r'max-age=(\d+)',
         ).firstMatch(res.headers.value('cache-control') ?? '')?[1];
@@ -113,19 +149,21 @@ class MarketHttp {
           final retry =
               int.tryParse(res.headers.value('retry-after') ?? '') ?? 60;
           if ([401, 403, 429, 503].contains(status)) {
-            _pause[source] = DateTime.now().add(Duration(seconds: retry));
+            final until = _now().add(Duration(seconds: retry));
+            _pause[source] = until;
+            if (status == 429) {
+              throw MarketPause(source, until, status: 429);
+            }
           }
           throw MarketError(
             switch (status) {
               401 || 403 => '$source ограничил доступ (HTTP $status)',
-              429 => '$source · лимит запросов, повтори через $retry с',
               400 => '$source отклонил запрос. Проверь лигу и фильтры',
               _ => '$source · HTTP $status',
             },
             status,
             switch (status) {
               401 || 403 => '$source denied access (HTTP $status)',
-              429 => '$source rate limit. Retry in ${retry}s',
               400 =>
                 '$source rejected the request. Check the league and filters',
               _ => '$source · HTTP $status',
@@ -287,6 +325,18 @@ class MarketCache {
       );
       _errors.remove(uri);
     } on Exception catch (error) {
+      // The HTTP layer already owns the deadline. Don't turn a short pause
+      // into a two-minute failure or cache stale data for four hours.
+      if (error is MarketPause) {
+        if (previous == null) rethrow;
+        return Snapshot(
+          previous.data,
+          previous.updated,
+          error.until,
+          etag: previous.etag,
+          stale: true,
+        );
+      }
       if (previous == null) {
         _errors[uri] = (
           until: now().add(const Duration(minutes: 2)),

@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 
 const appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.4.2',
+  defaultValue: '0.4.3',
 );
 const _repo = 'skyonave/exile_check';
 const _asset = 'exile-check-win64.zip';

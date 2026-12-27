@@ -229,6 +229,7 @@ extension ReadStash on StashFrame {
           cornerY,
         ),
         compact: tab == StashTab.essences,
+        fragments: tab == StashTab.fragments,
         lowResolution: height < 1000,
       );
       final icon = slotIcon(x, y, w, h);

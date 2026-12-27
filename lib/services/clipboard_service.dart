@@ -1,6 +1,7 @@
 import 'dart:ffi';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:win32/win32.dart';
 import 'chat_bindings.dart' show isGameWindow;
@@ -36,21 +37,14 @@ final class ClipboardService {
       await Future<void>.delayed(const Duration(milliseconds: 45));
     }
     if (!IsWindow(target) || GetForegroundWindow() != target) return null;
-    // A held Alt/Shift would change the game's copy command.
-    for (var i = 0; i < 100 && _extraModifier; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    if (_extraModifier || GetForegroundWindow() != target) return null;
-    final text = await capture();
+    final text = await captureOnce(
+      sequence: GetClipboardSequenceNumber,
+      copy: () => GetForegroundWindow() == target && _sendCopy(),
+      readText: read,
+    );
     if (text != null && valid(text)) _source = target;
     return text;
   }
-
-  static Future<String?> capture() => captureOnce(
-    sequence: GetClipboardSequenceNumber,
-    copy: _sendCopy,
-    readText: read,
-  );
 
   // Wait on a version counter only. Never read old contents as a fallback.
   static Future<String?> captureOnce({
@@ -69,23 +63,40 @@ final class ClipboardService {
     return null;
   }
 
-  static bool get _extraModifier =>
-      (GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_SHIFT)) & 0x8000 != 0;
-  static bool _sendCopy() {
-    // Don't release the user's Ctrl if it is still down from the hotkey.
-    final ctrlHeld = GetAsyncKeyState(VK_CONTROL) & 0x8000 != 0;
+  // Keep the entire sequence in one SendInput batch, including restoration.
+  // Ctrl masks the Alt release and stays down if the user was holding it.
+  @visibleForTesting
+  static List<(VIRTUAL_KEY, KEYBD_EVENT_FLAGS)> copyKeys(
+    bool Function(VIRTUAL_KEY) down,
+  ) {
+    final ctrlHeld = down(VK_CONTROL);
+    final shifts = [VK_LSHIFT, VK_RSHIFT].where(down).toList();
+    final alts = [VK_LMENU, VK_RMENU].where(down).toList();
+    const press = KEYBD_EVENT_FLAGS(0);
     final keys = [
-      if (!ctrlHeld) VK_LCONTROL,
-      VK_C,
-      VK_C,
-      if (!ctrlHeld) VK_LCONTROL,
+      for (final shift in shifts) (shift, KEYEVENTF_KEYUP),
+      if (!ctrlHeld) (VK_LCONTROL, press),
+      for (final alt in alts) (alt, KEYEVENTF_KEYUP),
+      (VK_C, press),
+      (VK_C, KEYEVENTF_KEYUP),
+      for (final alt in alts.reversed) (alt, press),
+      if (!ctrlHeld) (VK_LCONTROL, KEYEVENTF_KEYUP),
+      for (final shift in shifts.reversed) (shift, press),
     ];
+    return [
+      for (final (key, flags) in keys)
+        (key, key == VK_RMENU ? flags | KEYEVENTF_EXTENDEDKEY : flags),
+    ];
+  }
+
+  static bool _sendCopy() {
+    final keys = copyKeys((key) => GetAsyncKeyState(key) & 0x8000 != 0);
     final inputs = calloc<INPUT>(keys.length);
     try {
       for (var i = 0; i < keys.length; i++) {
         inputs[i].type = INPUT_KEYBOARD;
-        inputs[i].ki.wVk = keys[i];
-        if (i >= keys.length ~/ 2) inputs[i].ki.dwFlags = KEYEVENTF_KEYUP;
+        inputs[i].ki.wVk = keys[i].$1;
+        inputs[i].ki.dwFlags = keys[i].$2;
       }
       return SendInput(keys.length, inputs, sizeOf<INPUT>()).value ==
           keys.length;

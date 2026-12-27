@@ -5,8 +5,24 @@ import 'package:exile_check/services/shortcut.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
+import 'package:win32/win32.dart' as win;
 
 void main() {
+  test('Alt+V keeps the checker open between presses while Alt is down', () {
+    final key = HotKey(
+      key: PhysicalKeyboardKey.keyV,
+      modifiers: [HotKeyModifier.alt],
+    );
+    expect(shortcutCode(key), win.VK_V);
+    final held = <int>{win.VK_MENU};
+    expect(keepCheckerOpen(key, down: held.contains), isTrue);
+    expect(keepCheckerOpen(defaultShortcut(), down: held.contains), isFalse);
+    held.clear();
+    expect(keepCheckerOpen(key, down: held.contains), isFalse);
+    held.add(win.VK_CONTROL);
+    expect(keepCheckerOpen(key, down: held.contains), isTrue);
+  });
+
   testWidgets('F5 always reaches the Windows plugin as an empty list', (
     tester,
   ) async {

@@ -646,6 +646,6 @@ final _layouts = <StashTab, List<Slot>>{
     (155, 473, 'breachlord-sac'),
     (356, 473, 'origin-cradle'),
     (556, 473, 'the-triskelion-reforged'),
-    (190, 610, null),
+    (190, 610, 'head-of-the-king'),
   ],
 };

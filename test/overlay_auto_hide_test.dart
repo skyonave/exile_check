@@ -9,7 +9,7 @@ void main() {
   setUp(() {
     held = false;
     hides = 0;
-    overlay = OverlayAutoHide(() => hides++, controlPressed: () => held);
+    overlay = OverlayAutoHide(() => hides++, keepOpen: () => held);
   });
 
   testWidgets('exit waits for Ctrl even if pressed during the grace period', (
