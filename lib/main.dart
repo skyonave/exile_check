@@ -56,6 +56,7 @@ void main(List<String> args) async {
 
   final catalog = ItemCatalog.fromJson(
     await rootBundle.loadString('assets/catalog.json'),
+    uniques: await rootBundle.loadString('assets/uniques.json'),
   );
   final assets = TradeAssets.fromJson(
     await rootBundle.loadString('assets/artwork/trade.json'),

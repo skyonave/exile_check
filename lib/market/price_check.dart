@@ -5,7 +5,34 @@ import '../parser/item.dart';
 
 /// Local search intent. Does not send anything to a provider.
 final class PriceCheck {
-  const PriceCheck(this.item, this.match, {this.asset, this.uniqueFilter});
+  const PriceCheck(
+    this.item,
+    this.match, {
+    this.asset,
+    this.uniqueFilter,
+    this.variants = const [],
+  });
+  PriceCheck.fromCatalog(PoeItem item, ItemCatalog catalog, {TradeAsset? asset})
+    : this(
+        item,
+        catalog.lookup(item),
+        asset: asset,
+        variants: catalog.variantsFor(item),
+      );
+  final List<UniqueVariant> variants;
+  UniqueVariant? get unique {
+    final name = item.needsUniqueChoice ? uniqueFilter : item.title;
+    if (name == null) return null;
+    return variants.where((v) => v.matches(name)).singleOrNull;
+  }
+
+  PriceCheck selectUnique(String name) => PriceCheck(
+    item,
+    match,
+    asset: asset,
+    uniqueFilter: name,
+    variants: variants,
+  );
   final String? uniqueFilter;
   final TradeAsset? asset;
 
@@ -14,7 +41,9 @@ final class PriceCheck {
 
   String? get searchText => switch (item.rarity) {
     Rarity.unique when !item.flags.contains(ItemFlag.unidentified) =>
-      match?.uniqueName ?? (item.title == item.baseType ? null : item.title),
+      unique?.en ??
+          match?.uniqueName ??
+          (item.title == item.baseType ? null : item.title),
     _ => match?.baseName ?? item.baseType,
   };
 
@@ -41,6 +70,7 @@ final class PriceCheck {
   bool get ninjaOnly => exchange && !item.isWombgift;
   String? get category => categoryFor(itemSection(item.itemClass));
   String? categoryFor(String? section) {
+    if (unique case final variant?) return variant.category;
     if (exchange && asset != null) return asset!.ninjaGroup;
     if (item.isWombgift) return 'Breach';
     if (item.isLineage) return 'LineageSupportGems';
@@ -93,8 +123,9 @@ String? uniqueCategory(String? section) => switch (section) {
   'Bucklers' ||
   'Tower_Shields' ||
   'Crest_Shields' ||
-  'Targes' => 'UniqueArmours',
-  'Rings' || 'Belts' || 'Amulets' || 'Quivers' => 'UniqueAccessories',
+  'Targes' ||
+  'Quivers' => 'UniqueArmours',
+  'Rings' || 'Belts' || 'Amulets' => 'UniqueAccessories',
   'Charms' => 'UniqueCharms',
   'Life_Flasks' || 'Mana_Flasks' => 'UniqueFlasks',
   'Jewels' => 'UniqueJewels',

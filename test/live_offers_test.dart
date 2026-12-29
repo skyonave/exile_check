@@ -86,6 +86,32 @@ void main() {
     );
   });
 
+  test(
+    'Ritual rounds only the displayed total, leaving vendor prices intact',
+    () {
+      final rows = priceOffers(
+        (
+          counts: {'vaal': 3},
+          pending: <Unresolved>[],
+          positions: {
+            'vaal': [(slot: 0, width: 1, height: 1)],
+          },
+          stackSizes: {0: 3},
+        ),
+        {'vaal': Quote(3.33, 'chaos', time)},
+        null,
+        'chaos',
+        10,
+      );
+      expect(rows.single.valuable, isFalse);
+      expect(offerPrice(StashTab.favours, rows.single.value), '10');
+      expect(offerPrice(StashTab.favours, 2.716), '2,7');
+      expect(offerPrice(StashTab.favours, .0047), '<0,1');
+      expect(offerPrice(StashTab.favours, null), '—');
+      expect(offerPrice(StashTab.vendor, .0047), '0,0047');
+    },
+  );
+
   testWidgets('overlay currency buttons reprice the same lots in place', (
     tester,
   ) async {

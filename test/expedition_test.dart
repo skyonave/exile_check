@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/expedition/expedition.dart';
 import 'package:exile_check/expedition/ocr.dart';
+import 'package:exile_check/expedition/price_overlay.dart';
 import 'package:exile_check/expedition/rewards.dart';
 import 'package:exile_check/expedition/scanner.dart';
 import 'package:exile_check/market/market_http.dart';
@@ -12,6 +13,7 @@ import 'package:exile_check/screens/ui.dart';
 import 'package:exile_check/services/shortcut.dart';
 import 'package:exile_check/services/update_controller.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -21,6 +23,53 @@ void main() {
   final reader = RewardReader(assets);
   final time = DateTime.utc(2026, 12, 26);
   final fx = DivineRates({'divine': 1, 'exalted': 300, 'chaos': 25}, time);
+
+  test(
+    'book rounds totals only and never displays a positive price as zero',
+    () {
+      expect(overlayAmount(.0893), '0,1');
+      expect(overlayAmount(.0047), '<0,1');
+      expect(overlayAmount(.05), '0,1');
+      expect(overlayAmount(9.74), '9,7');
+      expect(overlayAmount(9.75), '9,8');
+      expect(overlayAmount(9.99), '10');
+      final lines = [
+        (y: 224, rewards: reader.read(['Сфера удачи (3)'])),
+      ];
+      final tags = priceRewards(
+        lines,
+        {'chance': Quote(.04, 'divine', time)},
+        null,
+        'divine',
+      );
+      expect(tags.single.total, closeTo(.12, .00001));
+      expect(overlayAmount(tags.single.total), '0,1');
+    },
+  );
+
+  test('Katla’s Gloom survives mixed alphabets and damaged OCR counts', () {
+    for (final labels in [
+      ['Мрачность Катлы (1)'],
+      ["Mpa'4HocTb KaTnbl (1)", 'Мрачность Катлы (1)'],
+      ['tv1paqt40cTb Karnbl (1)', 'Мрачность Катлы (Л)'],
+      ["1x Katla's Gloom"],
+      ['Мpaчнocть Kaтлы (Л)'],
+      ['Мрачность Катлы О)'],
+      ['Мрачность Катлы (I)'],
+      ['VpaAHOCTb KaTßbl (1)', 'Мрачность КЕТЛЫ (1)'],
+      ['lx MpaClHOCTb KaTßbl', '1х Мрачность Катяы'],
+      ['lx (atlas Gloom', 'Лх katlas Gloom'],
+    ]) {
+      final reward = reader.read(labels).single;
+      expect(reward.asset.id, 'katlas-gloom');
+      expect(reward.count, 1);
+    }
+    expect(reader.read(['Мрачность Катлы (0)']), isEmpty);
+    expect(
+      reader.read(['Мрачность Катлы (2)', 'Мрачность Катлы (3)']),
+      isEmpty,
+    );
+  });
 
   test('Russian runic combinations with counts after the name', () {
     final page = parsePage((
@@ -60,6 +109,65 @@ void main() {
       'uncut-skill-gem-20',
     );
   });
+
+  testWidgets(
+    'all six prices render even when the currency WebP is unavailable',
+    (tester) async {
+      final page = parsePage((
+        window: 1,
+        data:
+            '42 635 1440\n'
+            '197\tБольшая сфера царей (3)\n'
+            '298\tБольшая сфера хаоса (3)\n'
+            '399\tБольшая сфера возвышения (3)\n'
+            '454\tБольшая сфера хаоса (1)\n'
+            '513\tБольшая сфера возвышения (1)\n'
+            '572\tБольшая сфера царей (1)',
+      ), reader);
+      final tags = priceRewards(
+        page.lines,
+        {
+          'greater-regal-orb': Quote(1, 'divine', time),
+          'greater-chaos-orb': Quote(2, 'divine', time),
+          'greater-exalted-orb': Quote(3, 'divine', time),
+        },
+        null,
+        'divine',
+      );
+      expect(tags.map((t) => t.total), [3, 6, 9, 2, 3, 1]);
+      const channel = MethodChannel('exile_check/expedition');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final frames = <List>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'paint');
+        frames.add(call.arguments as List);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final missing = TradeAssets.fromJson(
+        '{"divine":{"en":"Divine Orb","ru":"Божественная сфера","asset":"missing-test-icon.webp","group":"Currency"}}',
+      );
+      await tester.runAsync(() async {
+        for (final overlay in [PriceOverlay(missing), PriceOverlay(assets)]) {
+          await overlay.paint(page, tags, 'divine', () => true);
+          await overlay.paint(page, tags, 'divine', () => false);
+        }
+      });
+      expect(frames, hasLength(2));
+      for (final args in frames) {
+        final top = args[2] as int, width = args[3] as int;
+        final pixels = args[5] as Uint8List;
+        for (final tag in tags) {
+          final start = (tag.y - top) * width * 4;
+          expect(pixels[start + (width ~/ 2) * 4 + 3], greaterThan(0));
+        }
+      }
+      expect(
+        frames.first[5],
+        isNot(orderedEquals(frames.last[5] as Uint8List)),
+      );
+    },
+  );
 
   test('wrapped rune rows price only named rewards, preserving duplicates', () {
     final page = parsePage((
@@ -165,6 +273,8 @@ void main() {
                   {'id': 'greater-regal-orb', 'primaryValue': .05},
                 if (type == 'Runes')
                   {'id': 'aldurs-legacy', 'primaryValue': 150},
+                if (type == 'Runes')
+                  {'id': 'katlas-gloom', 'primaryValue': .388},
               ],
             });
           },
@@ -173,13 +283,22 @@ void main() {
         ),
       );
       final rewards = reader.read(['2x Greater Regal Orb, 1x Divine Orb']);
+      final katla = reader.read(['Мрачность Катлы (1)']);
       final items = [
         ...rewards.map((r) => r.asset),
         assets.byId('aldurs-legacy')!,
+        katla.single.asset,
       ];
       await ninja.rates('Test');
       final quotes = await ninja.rewards(items, 'Test');
       expect(quotes['aldurs-legacy']!.value, 150);
+      final rune = priceRewards(
+        [(y: 224, rewards: katla)],
+        quotes,
+        fx,
+        'chaos',
+      );
+      expect(overlayAmount(rune.single.total), '9,7');
       final lines = [(y: 250, rewards: rewards)];
       expect(priceRewards(lines, quotes, fx, 'exalted').single.total, 330);
       expect(priceRewards(lines, quotes, fx, 'chaos').single.total, 27.5);
@@ -201,7 +320,7 @@ void main() {
   num? lastPrice;
   Scan? frame;
   final events = <String>[];
-  bool noFrame = false;
+  bool noFrame = false, failDisplay = false;
   var languageMask = 3;
   late Completer<int> installer;
   final requests = <OcrLanguage>[];
@@ -210,6 +329,7 @@ void main() {
     scans = lookups = shown = cleared = 0;
     pending = null;
     noFrame = false;
+    failDisplay = false;
     languageMask = 3;
     requests.clear();
     events.clear();
@@ -240,6 +360,7 @@ void main() {
       },
       rates: () async => fx,
       present: (page, tags, unit, current) async {
+        if (failDisplay) throw StateError('overlay unavailable');
         lastPrice = tags.single.total;
         if (current()) shown++;
       },
@@ -249,6 +370,28 @@ void main() {
     );
   });
   tearDown(() => exp.dispose());
+
+  testWidgets('price and display failures are distinct from capture errors', (
+    tester,
+  ) async {
+    pending = Completer();
+    exp.configure(true, 'divine');
+    await tester.pump();
+    pending!.completeError(StateError('quote unavailable'));
+    await tester.pump();
+    expect(exp.status, ExpeditionStatus.priceError);
+    pending = null;
+    failDisplay = true;
+    exp.configure(true, 'chaos');
+    await tester.pump();
+    expect(exp.status, ExpeditionStatus.displayError);
+    failDisplay = false;
+    exp.configure(true, 'divine');
+    await tester.pump();
+    expect(exp.status, ExpeditionStatus.priced);
+    expect(shown, 1);
+    exp.configure(false, 'divine');
+  });
 
   testWidgets(
     'OCR setup requires a click and retries the scan after verification',

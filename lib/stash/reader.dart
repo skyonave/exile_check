@@ -172,6 +172,11 @@ extension ReadStash on StashFrame {
 
   // Match long horizontal ridges, including the ones around empty sockets.
   static const _minimumRimScore = .38;
+  // A partial rim match can also occur on a regular grid. Only rely on
+  // position alone when most edges line up. Currency keeps its icon checks.
+  bool trustPositions(StashTab tab, int dy) =>
+      !tab.grid && tab != StashTab.currency && rimScore(tab, dy) >= .60;
+
   double rimScore(StashTab tab, int dy) {
     final r = tab.size ~/ 2 + 2;
     int strip(int x, int y) {
@@ -224,6 +229,9 @@ extension ReadStash on StashFrame {
     int dy = 0,
   }) {
     if (!valid || tab.grid) return null;
+    final byPosition = trustPositions(tab, dy);
+    final smallRunes =
+        height < 1000 && (tab == StashTab.runes2 || tab == StashTab.idols);
     final counts = <String, int>{};
     final positions = <String, List<StashSlot>>{};
     final stackSizes = <int, int>{};
@@ -240,24 +248,31 @@ extension ReadStash on StashFrame {
       )) {
         continue;
       }
-      final n = stackSize(
+      int? readCount(double dx) => stackSize(
         // The last column on the left has a wider gutter beside the crystal.
         patch(
-          cornerX + (tab == StashTab.essences && x == 249 ? 2 : 0),
+          cornerX + (tab == StashTab.essences && x == 249 ? 2 : 0) + dx,
           cornerY,
         ),
         compact: tab == StashTab.essences,
         fragments: tab == StashTab.fragments,
+        brightArt: smallRunes,
         lowResolution: height < 1000,
       );
-      final icon = slotIcon(x, y, w, h);
+      var n = readCount(0);
+      // At small scales a one-pixel stroke may fall between samples.
+      if (smallRunes) {
+        final left = readCount(-.5);
+        if (left != null && left != n && left == readCount(.5)) n = left;
+      }
+      late final icon = slotIcon(x, y, w, h);
       String? id = fixed;
       var score = 0.0;
       final matches = <String, double>{};
-      if (id != null) {
+      if (id != null && !byPosition) {
         final known = icons[id];
         if (known != null) score = stackSimilarity(icon, known, null);
-      } else {
+      } else if (id == null) {
         for (final entry in icons.entries) {
           final match = stackSimilarity(icon, entry.value, n);
           if (match > score) {
@@ -267,14 +282,12 @@ extension ReadStash on StashFrame {
           if (match > .82) matches[entry.key] = match;
         }
       }
-      final candidates =
-          tab.alternatives(index) ??
-          (fixed != null
-              ? [fixed]
-              : ([
-                  for (final entry in matches.entries)
-                    if (score - entry.value < .04) entry.key,
-                ]..sort((a, b) => matches[b]!.compareTo(matches[a]!))));
+      final candidates = fixed != null
+          ? [fixed]
+          : ([
+              for (final entry in matches.entries)
+                if (score - entry.value < .04) entry.key,
+            ]..sort((a, b) => matches[b]!.compareTo(matches[a]!)));
       // Accept slightly softer free-slot icons only with a clear runner-up gap.
       final threshold = switch (fixed) {
         'mirror' => .92,
@@ -289,7 +302,7 @@ extension ReadStash on StashFrame {
         _ => .75,
       };
       if (id == null ||
-          score < threshold ||
+          ((!byPosition || fixed == null) && score < threshold) ||
           candidates.length != 1 ||
           n == null) {
         pending.add((
@@ -306,7 +319,8 @@ extension ReadStash on StashFrame {
       stackSizes[index] = n;
       (positions[id] ??= []).add((slot: index, width: 1, height: 1));
     }
-    if ((tab != StashTab.currency || anchors < 3) &&
+    if (!byPosition &&
+        (tab != StashTab.currency || anchors < 3) &&
         rimScore(tab, dy) <= _minimumRimScore) {
       return null;
     }

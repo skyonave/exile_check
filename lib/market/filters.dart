@@ -25,7 +25,7 @@ enum Corruption {
       item.flags.contains(ItemFlag.corrupted) ? corrupted : clean;
 }
 
-enum FilterSection { base, pseudo, other, affixes, desecrated }
+enum FilterSection { base, pseudo, other, affixes, desecrated, emptyAffixes }
 
 /// State belongs to one item view. Numeric edits activate the row.
 class Criterion {
@@ -36,6 +36,8 @@ class Criterion {
     this.at20,
     this.unique = false,
     this.fixedSource = false,
+    this.offerFracture = false,
+    this.slotLimit,
     this.group = 'equipment_filters',
     this.line,
     this.mod,
@@ -45,6 +47,8 @@ class Criterion {
   MapEntry<String, String>? passiveChoice;
   final bool unique;
   final bool fixedSource;
+  final bool offerFracture;
+  final int? slotLimit;
   // Trade skill filters all require a level in the clipboard.
   bool get informational => id == 'skill' && value == null;
   bool get sockets => id == 'rune_sockets' || id == 'gem_sockets';
@@ -61,12 +65,14 @@ class Criterion {
   );
   bool get legacyEffect => line != null && _effectPattern.hasMatch(line!.text);
   bool get pseudo => group == 'pseudo';
-  late RollScale? scale = RollScale.forValue(
-    value,
-    unique: unique,
-    line: line,
-    field: id,
-  );
+  late RollScale? scale = slotLimit != null
+      ? null
+      : RollScale.forValue(
+          value,
+          unique: unique,
+          line: line,
+          field: id,
+        );
   int sliderRevision = 0;
   final _alternatives = <Criterion>{};
   bool _enabled = false;
@@ -108,6 +114,7 @@ class Criterion {
     ModSource.sanctum,
   };
   late final List<ModSource> sourceChoices = [
+    if (offerFracture) ModSource.fractured,
     if (mod case final m? when !fixedSource)
       for (final source in {
         ...m.sources,
@@ -138,7 +145,7 @@ class Criterion {
   }
 
   FilterSection get section => pseudo
-      ? FilterSection.pseudo
+      ? (slotLimit == null ? FilterSection.pseudo : FilterSection.emptyAffixes)
       : switch (id) {
           _ when canSwitchDesecration => FilterSection.desecrated,
           'skill' || 'implicit' || 'rune' || 'enchant' => FilterSection.other,
@@ -165,6 +172,8 @@ class Criterion {
           value: value,
           unique: unique,
           fixedSource: fixedSource,
+          offerFracture: offerFracture,
+          slotLimit: slotLimit,
           group: group,
           line: line,
           mod: mod,
@@ -196,6 +205,13 @@ class Criterion {
           'Uses must be a non-negative integer',
         );
       }
+      if (slotLimit case final limit? when n < 0 || n > limit || n % 1 != 0) {
+        throw MarketError(
+          'Число свободных мест должно быть целым от 0 до $limit',
+          null,
+          'Empty slots must be an integer from 0 to $limit',
+        );
+      }
       if (id == 'ilvl' && (n < 1 || n > 100 || n % 1 != 0)) {
         throw const MarketError(
           'Уровень предмета от 1 до 100',
@@ -211,6 +227,13 @@ class Criterion {
         );
       }
       result[entry.key] = n;
+    }
+    if (slotLimit != null && result.isEmpty) {
+      throw MarketError(
+        'Укажи число свободных мест',
+        null,
+        'Enter the number of empty slots',
+      );
     }
     if (result.length == 2 && result['min'] > result['max']) {
       throw MarketError(
@@ -394,6 +417,14 @@ class Criterion {
       if (megalomaniac)
         for (final text in item.otherLines)
           if (_allocation(text)) parseModifier(null, [text]),
+      // Ctrl+C omits unique headers. Only promote complete known stat
+      // descriptions, not numbers in flavour text or instructions.
+      if (unique && !item.modifiers.any((m) => m.header != null))
+        for (final text in item.otherLines)
+          if (!_allocation(text) &&
+              !isRecovery(text) &&
+              statPatterns.containsKey(clipboardKey(text)))
+            parseModifier(null, [text]),
       if ((item.rarity == Rarity.rare || item.rarity == Rarity.magic) &&
           !item.modifiers.any((m) => m.header != null))
         for (final text in [
@@ -424,6 +455,13 @@ class Criterion {
         final s when s.any(_selectable.contains) => 'explicit',
         _ => mod.kind == AffixKind.implicit ? 'implicit' : 'explicit',
       };
+      final offerFracture =
+          (item.rarity == Rarity.rare || item.rarity == Rarity.magic) &&
+          mod.sources.isEmpty &&
+          (mod.kind == AffixKind.prefix ||
+              mod.kind == AffixKind.suffix ||
+              mod.kind == AffixKind.explicit) &&
+          mod.lines.every((line) => StatIndex._hasFracture(line.template));
       Criterion? first;
       for (final rawLine in mod.lines) {
         if (uses != null && _remaining.hasMatch(rawLine.text)) continue;
@@ -449,6 +487,7 @@ class Criterion {
           label,
           jewelPassive ? 'enchant' : source,
           fixedSource: jewelPassive,
+          offerFracture: offerFracture && !allocation,
           unique: unique,
           value: value,
           line: line,
@@ -481,6 +520,7 @@ class Criterion {
       }
     }
     result.addAll(_pseudoFilters(result, item));
+    result.addAll(_emptyAffixFilters(item));
     return result;
   }
 }
@@ -510,6 +550,8 @@ StatLine _filterLine(StatLine line) {
   );
 }
 
+final _pluralSeconds = RegExp(r'# seconds\b');
+final _pluralRuSeconds = RegExp(r'# секунд(?:ы|у|а)?(?= |$)');
 String _normal(String text) => keyOf(text)
     .replaceFirst('наследие — ', 'наследие - ')
     .replaceFirst('наследие – ', 'наследие - ')
@@ -517,7 +559,24 @@ String _normal(String text) => keyOf(text)
       RegExp(r'(?:ячейк[иуа]|ячеек) для оберегов'),
       'ячейку для оберегов',
     )
+    .replaceFirst('has +# charm slots', 'has +# charm slot')
     .replaceFirst('has # charm slots', 'has # charm slot')
+    .replaceFirst('# metres to ', '# metre to ')
+    .replaceFirst(
+      'you can apply an additional curse',
+      'you can apply # additional curses',
+    )
+    .replaceAll(_pluralSeconds, '# second')
+    .replaceAll(_pluralRuSeconds, '# секунда')
+    .replaceAll('# stacks of critical weakness', '# stack of critical weakness')
+    .replaceAll(
+      '# зарядов критической уязвимости',
+      '# заряд критической уязвимости',
+    )
+    .replaceAll(
+      '# заряда критической уязвимости',
+      '# заряд критической уязвимости',
+    )
     .replaceFirst(RegExp(r'^-#'), '#')
     .replaceAll(RegExp(r'\+?(?:#|\d+(?:[.,]\d+)?)'), '#')
     .replaceAll(RegExp(r'\s+'), ' ')
@@ -549,12 +608,14 @@ class StatIndex {
   final StatAliases? aliases;
   final _active = <String>{};
   final _equivalentLabels = <String, String>{};
+  final _literalLabels = <String, String>{};
   static const _jewelKeystone = 'explicit.stat_3831171903|';
 
   // Only verbatim equivalent, same-domain Trade entries may form an OR.
   // Never do this for approximate, local/global or learned matches.
   List<String> _equivalent(Criterion f) {
-    final ids = (_byTemplate[_normal(f.line!.template)] ?? const <String>{})
+    final key = _inverse(f) ?? _normal(f.line!.template);
+    final ids = (_byTemplate[key] ?? const <String>{})
         .where((id) => id.startsWith('${f.id}.'))
         .toList();
     if (ids.length < 2 ||
@@ -606,10 +667,14 @@ class StatIndex {
     'stat_2375316951': Field.criticalChance,
   };
   StatIndex(List<Json> entries, {this.aliases}) {
+    final digit = RegExp(r'\d');
     for (final row in entries) {
       final id = row['id'], text = row['text'];
       if (id is! String || text is! String || row['option'] != null) continue;
       _active.add(id);
+      if (digit.hasMatch(text)) {
+        _literalLabels[id] = compactStat(text).replaceAll('+#', '#');
+      }
       if (text.contains('\n') || equivalentStats.containsKey(id)) {
         _equivalentLabels[id] = text;
       }
@@ -664,23 +729,84 @@ class StatIndex {
     if (_direct(key, filter.id).isNotEmpty) {
       return null;
     }
-    final inverse = key
-        .replaceFirst('#% reduced ', '#% increased ')
-        .replaceFirst('#% уменьшение ', '#% увеличение ')
-        .replaceFirst(
-          'delirium fog in map dissipates #% slower',
-          'delirium fog in map dissipates #% faster',
-        )
-        .replaceFirst(
-          'туман делириума на карте рассеивается на #% медленнее',
-          'туман делириума на карте рассеивается на #% быстрее',
-        );
+    final reduced = _reducedKey(key);
+    if (reduced != key && _direct(reduced, filter.id).isNotEmpty) {
+      return reduced;
+    }
+    final inverse = _increasedKey(key);
     if (inverse == key) return null;
     // A card can display "reduced" for a negative "increased" roll.
     // Learned wording must not change the direction of the query bounds.
     if (_direct(inverse, filter.id).isNotEmpty) return inverse;
     return _ids(key, filter.id).isNotEmpty ? null : inverse;
   }
+
+  static bool _hasFracture(String template) {
+    final known = pairedSources['fractured']!;
+    if (known.contains(statKey(template))) return true;
+    final key = _normal(template);
+    return {
+      key,
+      _reducedKey(key),
+      _increasedKey(key),
+    }.any((alias) => known.contains(statKey(alias)));
+  }
+
+  // Some Trade labels describe a reduction as the positive roll.
+  static String _reducedKey(String key) => key
+      .replaceFirst('#% increased ', '#% reduced ')
+      .replaceFirst('#% увеличение ', '#% уменьшение ')
+      .replaceFirst(
+        '#% повышение затрат маны умениями',
+        '#% снижение затрат маны умениями',
+      );
+
+  static String _increasedKey(String key) => key
+      .replaceFirst('#% reduced ', '#% increased ')
+      .replaceFirst('#% уменьшение ', '#% увеличение ')
+      .replaceFirst('#% less ', '#% more ')
+      .replaceFirst('на #% меньше ', 'на #% больше ')
+      .replaceFirst('minions revive #% slower', 'minions revive #% faster')
+      .replaceFirst(
+        'приспешники воскрешаются на #% медленнее',
+        'приспешники воскрешаются на #% быстрее',
+      )
+      .replaceFirst(
+        'lose #% of your maximum mana when you block',
+        'recover #% of your maximum mana when you block',
+      )
+      .replaceFirst(
+        '#% slower start of energy shield recharge',
+        '#% faster start of energy shield recharge',
+      )
+      .replaceFirst(
+        '#% замедление начала перезарядки энергетического щита',
+        '#% ускорение начала перезарядки энергетического щита',
+      )
+      .replaceFirst(
+        'require # fewer enemies to be surrounded',
+        'require # additional enemies to be surrounded',
+      )
+      .replaceFirst(
+        'для окружения требуется на # врагов меньше',
+        'для окружения требуется на # врагов больше',
+      )
+      .replaceFirst(
+        'lose #% of maximum life on kill',
+        'recover #% of maximum life on kill',
+      )
+      .replaceFirst(
+        'lose #% of maximum mana on kill',
+        'recover #% of maximum mana on kill',
+      )
+      .replaceFirst(
+        'delirium fog in map dissipates #% slower',
+        'delirium fog in map dissipates #% faster',
+      )
+      .replaceFirst(
+        'туман делириума на карте рассеивается на #% медленнее',
+        'туман делириума на карте рассеивается на #% быстрее',
+      );
 
   Json bounds(Criterion filter) {
     final r = filter.range;
@@ -694,15 +820,71 @@ class StatIndex {
   String resolve(Criterion filter, {PoeItem? item}) {
     final key = _inverse(filter) ?? _normal(filter.line!.template);
     var options = _ids(key, filter.id).toList();
+    // Both local slot stats are labelled "Has # Charm Slot" on EN Trade.
+    // The clipboard retains the plus sign on additional slots.
+    if (filter.id == 'explicit' && filter.unique && item?.english == true) {
+      if (key == 'has # charm slot' &&
+          options.length == 2 &&
+          options.contains('explicit.stat_2582079000') &&
+          options.contains('explicit.stat_1416292992')) {
+        return keyOf(filter.label).startsWith('has +')
+            ? 'explicit.stat_2582079000'
+            : 'explicit.stat_1416292992';
+      }
+      if ((key == '# charm slots' || key == '# charm slot') &&
+          options.isEmpty) {
+        options = _direct('# charm slot (global)', filter.id).toList();
+      }
+    }
+    // The broad key replaces both rolls and constants. Keep the divisor in
+    // e.g. "per 10 Dexterity" distinct from "per 20 Dexterity".
+    final literal = compactStat(filter.line!.template).replaceAll('+#', '#');
+    if (options.length > 1 && options.any(_literalLabels.containsKey)) {
+      final exact = options
+          .where((id) => _literalLabels[id] == literal)
+          .toList();
+      if (exact.isNotEmpty) options = exact;
+    }
+    if (options.isEmpty &&
+        item != null &&
+        (key == '#% increased duration' ||
+            key == '#% увеличение длительности')) {
+      final suffix = switch (itemSection(item.itemClass)) {
+        'Life_Flasks' || 'Mana_Flasks' => item.english ? 'flask' : 'флакон',
+        'Charms' => item.english ? 'charm' : 'оберег',
+        _ => null,
+      };
+      if (suffix != null) {
+        options = _direct('$key ($suffix)', filter.id).toList();
+      }
+    }
     // Some area modifiers use different wording in the explicit group.
     // Match the shared stat ID, keeping local and global effects distinct.
-    if (filter.id == 'explicit' && filter.sourceChoices.isNotEmpty) {
+    if (filter.id == 'explicit' &&
+        !filter.offerFracture &&
+        filter.sourceChoices.isNotEmpty) {
       final paired = {
         for (final source in filter.sourceChoices)
           for (final id in _direct(key, source.name))
             'explicit${id.substring(source.name.length)}',
       }.intersection(_active);
       if (paired.isNotEmpty) options = paired.toList();
+    }
+    // EN reuses the map XP label for the equipment modifier. The map
+    // variant also has a separate "in Map" entry under the same ID.
+    const equipmentXp = 'explicit.stat_3666934677';
+    const mapXp = 'explicit.stat_57434274';
+    if (item != null &&
+        item.rarity == Rarity.unique &&
+        key == '#% increased experience gain' &&
+        options.length == 2 &&
+        options.contains(equipmentXp) &&
+        options.contains(mapXp) &&
+        _direct(
+          '#% increased experience gain in map',
+          'explicit',
+        ).contains(mapXp)) {
+      return item.isTablet ? mapXp : equipmentXp;
     }
     // RU Trade currently labels *both* damage rolls as maximum Life.
     // The corresponding cost/crit rolls still distinguish Life from Mana.
@@ -729,6 +911,22 @@ class StatIndex {
       }
     }
     if (item != null && options.length > 1) {
+      // RU uses the same label for weapon leech and global attack leech.
+      // Compare just the hash so the selected source stays intact.
+      final category = tradeCategory(item);
+      if (category != null && options.length == 2) {
+        for (final (local, global) in const [
+          ('stat_55876295', 'stat_2557965901'),
+          ('stat_669069897', 'stat_707457662'),
+        ]) {
+          if (options.contains('${filter.id}.$local') &&
+              options.contains('${filter.id}.$global')) {
+            return category.startsWith('weapon.')
+                ? '${filter.id}.$local'
+                : '${filter.id}.$global';
+          }
+        }
+      }
       // Keystone jewels use a parameterised ID. Fixed keystones on other
       // equipment (e.g. Giant's Blood on gloves) have a standalone ID.
       if (options.any((id) => id.startsWith(_jewelKeystone))) {
@@ -741,7 +939,17 @@ class StatIndex {
         }
       }
       final local = options.where((id) {
-        final field = _localFields[id.split('.').last];
+        final hash = id.split('.').last;
+        if (hash == 'stat_2481353198') {
+          return const {
+            'Shields',
+            'Targes',
+            'Tower_Shields',
+            'Crest_Shields',
+            'Bucklers',
+          }.contains(itemSection(item.itemClass));
+        }
+        final field = _localFields[hash];
         return field != null && item.value(field) != null;
       }).toList();
       if (local.length == 1) return local.single;
@@ -878,7 +1086,7 @@ Json buildQuery(
       'Incomplete Trade legacy list',
     );
   }
-  final name = item.needsUniqueChoice ? uniqueName : item.title;
+  final name = uniqueName ?? (item.needsUniqueChoice ? null : item.title);
   if (item.rarity == Rarity.unique && (name == null || name.trim().isEmpty)) {
     throw const MarketError(
       'Выбери уникальный предмет',

@@ -15,7 +15,8 @@ void main() {
     final item = parser.tryParse(
       '$head{ Prefix Modifier }\n12% reduced Attack Speed',
     )!;
-    final stat = Criterion.from(item).single..enabled = true;
+    final stat = Criterion.from(item).singleWhere((f) => f.line != null)
+      ..enabled = true;
     final aliases = StatAliases(File('unused'), DateTime.now)
       ..observe('8% reduced Attack Speed', 'explicit.stat_123');
     final index = StatIndex([
@@ -68,7 +69,7 @@ void main() {
       final item = parser.tryParse(
         '$head{ Prefix Modifier }\n${label.replaceAll('#', '30')}',
       )!;
-      final stat = Criterion.from(item).single
+      final stat = Criterion.from(item).singleWhere((f) => f.line != null)
         ..enabled = true
         ..max = '37';
       final index = StatIndex([

@@ -48,7 +48,13 @@ Future<void> main(List<String> args) async {
             !tradeLocalSuffix.hasMatch(text)) {
           (labels[id] ??= {})[lang] = text;
         }
-        if (const {'implicit', 'rune', 'enchant', 'sanctum'}.contains(domain)) {
+        if (const {
+          'implicit',
+          'rune',
+          'enchant',
+          'sanctum',
+          'fractured',
+        }.contains(domain)) {
           final available =
               entry['option'] == null &&
               explicit.contains(id.substring(domain.length + 1));

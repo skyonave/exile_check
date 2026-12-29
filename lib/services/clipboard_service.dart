@@ -46,19 +46,23 @@ final class ClipboardService {
     return text;
   }
 
-  // Wait on a version counter only. Never read old contents as a fallback.
+  // A zero initial sequence must not prevent the first copy. Only read
+  // after a new, nonzero sequence so we never fall back to an old item.
   static Future<String?> captureOnce({
     required int Function() sequence,
     required bool Function() copy,
     required Future<String?> Function() readText,
   }) async {
     final before = sequence();
-    if (before == 0 || !copy()) return null;
+    if (!copy()) return null;
 
     for (var attempt = 0; attempt < 30; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 12));
       final after = sequence();
-      if (after != 0 && after != before) return readText();
+      if (after == 0 || after == before) continue;
+      // The writer may still hold the clipboard or be adding text formats.
+      final text = await readText();
+      if (text != null && text.trim().isNotEmpty) return text;
     }
     return null;
   }

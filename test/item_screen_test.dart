@@ -439,18 +439,50 @@ void main() {
     expect(market.requests, hasLength(1));
   });
 
+  testWidgets('a normal prefix and free suffix can be priced together', (
+    tester,
+  ) async {
+    await show(tester, 'body');
+    expect(find.text('Свободные места'), findsOneWidget);
+    expect(find.text('Расколотое'), findsNothing);
+    await tester.tap(find.byIcon(Icons.broken_image_outlined).first);
+    await tester.pumpAndSettle();
+    expect(find.text('Расколотое'), findsOneWidget);
+    await tester.tap(find.text('Суффиксы  1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.requests.single, [
+      'fractured 53',
+      'pseudo.pseudo_number_of_empty_suffix_mods 1',
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  Finder hybridCheckbox() => find.descendant(
+    of: find.ancestor(
+      of: find.text('Мгновенное восстановление'),
+      matching: find.byType(FilterRow),
+    ),
+    matching: find.byType(Checkbox),
+  );
+
   testWidgets('one checkbox per hybrid, including number plus presence', (
     tester,
   ) async {
     await show(tester, 'flask');
-    expect(find.byType(Checkbox), findsNWidgets(2)); // item level + one prefix
+    expect(
+      find.byType(Checkbox),
+      findsNWidgets(4),
+    ); // ilvl, hybrid, empty suffix and total
+    expect(hybridCheckbox(), findsOneWidget);
     expect(find.text('Наличие'), findsNothing);
     expect(find.text('Найти · 1'), findsOneWidget);
-    expect(tester.widget<Checkbox>(find.byType(Checkbox).last).value, isFalse);
+    expect(tester.widget<Checkbox>(hybridCheckbox()).value, isFalse);
     await tester.tap(find.text('Мгновенное восстановление'));
     await tester.pumpAndSettle();
     expect(find.text('Найти · 2'), findsOneWidget);
-    expect(tester.widget<Checkbox>(find.byType(Checkbox).last).value, isTrue);
+    expect(tester.widget<Checkbox>(hybridCheckbox()).value, isTrue);
   });
 
   testWidgets(
@@ -1210,7 +1242,7 @@ void main() {
       await show(tester, 'flask');
       final label = find.text('Мгновенное восстановление');
       final rect = tester.getRect(label);
-      final check = find.byType(Checkbox).last;
+      final check = hybridCheckbox();
       final old = tester.widget<Checkbox>(check).side;
       final mouse = await tester.createGesture(
         kind: ui.PointerDeviceKind.mouse,

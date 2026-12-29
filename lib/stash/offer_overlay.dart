@@ -3,10 +3,16 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../market/ninja.dart';
+import '../services/artwork_bundle.dart';
 import 'highlight.dart';
 import 'live_offers.dart';
 import 'quad.dart';
 import 'reader.dart';
+
+String offerPrice(StashTab tab, num? value) {
+  if (value == null) return '—';
+  return tab == StashTab.favours ? overlayAmount(value) : amount(value);
+}
 
 // Only the currency strip receives clicks. The grid and rows stay click-through.
 class OfferOverlay {
@@ -64,7 +70,7 @@ class OfferOverlay {
         {..._units.keys, for (final row in rows) row.id}.map((id) async {
           final asset = page.assets.byId(id);
           if (asset == null) return;
-          final bytes = await rootBundle.load(asset.asset);
+          final bytes = await artworkBundle.load(asset.asset);
           final codec = await ui.instantiateImageCodec(
             Uint8List.sublistView(bytes),
             targetHeight: (26 * scale).ceil(),
@@ -147,23 +153,62 @@ class OfferOverlay {
         canvas.drawRect(Rect.fromLTWH(x, y, w, h), Paint()..color = color);
       }
 
-      final vendor = page.tab == StashTab.vendor;
-      fill(0, 0, width, header, const Color(0xff20242c));
+      final ritual = page.tab == StashTab.favours;
+      const corner = Radius.circular(7);
+      if (ritual) {
+        canvas.drawRRect(
+          RRect.fromRectAndCorners(
+            const Rect.fromLTWH(0, 0, width, header),
+            topLeft: corner,
+            topRight: corner,
+          ),
+          Paint()..color = const Color(0xff202027),
+        );
+        // The small gold lozenge echoes the marks on valuable rows.
+        canvas.save();
+        canvas.translate(18, 22);
+        canvas.rotate(math.pi / 4);
+        canvas.drawRect(
+          const Rect.fromLTWH(-6, -6, 12, 12),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..color = gold,
+        );
+        fill(-3, -3, 6, 6, gold);
+        canvas.restore();
+        fill(0, header - 1, width, 1, const Color(0xff504333));
+      } else {
+        fill(0, 0, width, header, const Color(0xff20242c));
+      }
       text(
-        vendor ? (en ? 'Vendor' : 'Торговец') : (en ? 'Ritual' : 'Ритуал'),
-        12,
+        ritual ? (en ? 'Ritual' : 'Ритуал') : (en ? 'Vendor' : 'Торговец'),
+        ritual ? 34 : 12,
         22,
-        92,
-        white,
+        ritual ? 70 : 92,
+        ritual ? gold : white,
         size: 16,
         bold: true,
       );
       const segment = stripW / 3;
-      fill(stripX, stripY, stripW, stripH, const Color(0xff11141a));
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(stripX, stripY, stripW, stripH),
+          ritual ? const Radius.circular(5) : Radius.zero,
+        ),
+        Paint()..color = const Color(0xff11141a),
+      );
       for (final (i, entry) in _units.entries.indexed) {
         final x = stripX + segment * i;
         final selected = entry.key == page.currency;
-        if (selected) {
+        if (selected && ritual) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTWH(x + 1, stripY + 2, segment - 2, stripH - 4),
+              const Radius.circular(4),
+            ),
+            Paint()..color = const Color(0xff51402a),
+          );
+        } else if (selected) {
           fill(x, stripY, segment, stripH, const Color(0xff403423));
           fill(x, stripY + stripH - 2, segment, 2, gold);
         }
@@ -185,14 +230,14 @@ class OfferOverlay {
         final item = page.assets.byId(row.id)!;
         final name = en ? item.en : item.ru;
         final price = layout(
-          row.value == null ? '—' : amount(row.value!),
+          offerPrice(page.tab, row.value),
           84,
           color: row.value == null
               ? muted
               : row.valuable
               ? gold
               : const Color(0xffa9e3d3),
-          size: 14.5,
+          size: ritual ? 16 : 14.5,
           bold: true,
         );
         final label = layout(
@@ -209,19 +254,19 @@ class OfferOverlay {
           break;
         }
         final center = y + line / 2;
-        fill(
-          0,
-          y,
-          width,
-          line,
-          row.valuable
-              ? const Color(0xff30291f)
-              : drawn.isEven
-              ? const Color(0xfc16191f)
-              : const Color(0xfc191d24),
-        );
-        if (row.valuable) {
+        if (ritual) {
+          _ritualRow(canvas, Rect.fromLTWH(0, y, width, line), row.valuable);
+        } else if (row.valuable) {
+          fill(0, y, width, line, const Color(0xff30291f));
           fill(1, y + 1, 3, line - 1, const Color(0xffedb760));
+        } else {
+          fill(
+            0,
+            y,
+            width,
+            line,
+            drawn.isEven ? const Color(0xfc16191f) : const Color(0xfc191d24),
+          );
         }
         icon(row.id, 22, center, 26);
         label.paint(canvas, Offset(42, center - label.height / 2));
@@ -246,7 +291,14 @@ class OfferOverlay {
         text(notes.join('    '), 12, y + 13, width - 24, muted, size: 12.5);
         y += 26;
       }
-      fill(0, y, width, footer, const Color(0xff20242c));
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromLTWH(0, y, width, footer),
+          bottomLeft: ritual ? corner : Radius.zero,
+          bottomRight: ritual ? corner : Radius.zero,
+        ),
+        Paint()..color = const Color(0xff20242c),
+      );
       fill(0, y, width, 1, const Color(0xff363b43));
       text(
         en
@@ -260,12 +312,14 @@ class OfferOverlay {
       );
       text(threshold, width - 11, y + 16, 125, muted, right: true, size: 13);
       final height = y + footer;
-      canvas.drawRect(
-        Rect.fromLTWH(.5, .5, width - 1, height - 1),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..color = const Color(0xff494e58),
-      );
+      if (!ritual) {
+        canvas.drawRect(
+          Rect.fromLTWH(.5, .5, width - 1, height - 1),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..color = const Color(0xff494e58),
+        );
+      }
       final picture = recorder.endRecording();
       final image = await picture.toImage(
         (width * scale).ceil(),
@@ -315,5 +369,28 @@ class OfferOverlay {
         icon.dispose();
       }
     }
+  }
+
+  static void _ritualRow(Canvas canvas, Rect row, bool valuable) {
+    final background = Paint()..color = const Color(0xfc16191f);
+    if (valuable) {
+      background.shader = const LinearGradient(
+        colors: [Color(0xff51381d), Color(0xff2e251e), Color(0xff413222)],
+      ).createShader(row);
+    }
+    canvas.drawRect(row, background);
+    if (valuable) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(0, row.top + 4, 3, row.height - 8),
+          const Radius.circular(1.5),
+        ),
+        Paint()..color = const Color(0xffffc865),
+      );
+    }
+    canvas.drawRect(
+      Rect.fromLTWH(10, row.bottom - 1, row.width - 20, 1),
+      Paint()..color = const Color(0x14ffffff),
+    );
   }
 }

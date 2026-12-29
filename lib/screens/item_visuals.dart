@@ -129,6 +129,13 @@ class ItemHeading extends StatelessWidget {
       _ => Colors.white,
     };
     final currency = context.ui?.assets.forItem(item);
+    final subtitle = [
+      if (item.baseType != null && item.baseType != title)
+        item.baseType!
+      else
+        item.itemClass,
+      if (item.itemLevel != null) 'ilvl ${item.itemLevel}',
+    ].join('   ·   ');
     final fallback = Icon(
       Icons.inventory_2_outlined,
       size: 32,
@@ -175,47 +182,44 @@ class ItemHeading extends StatelessWidget {
         ),
         const SizedBox(width: 14),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
+          child: Tooltip(
+            message: '$title\n$subtitle',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              Text(
-                [
-                  if (item.baseType != null && item.baseType != title)
-                    item.baseType!
-                  else
-                    item.itemClass,
-                  if (item.itemLevel != null) 'ilvl ${item.itemLevel}',
-                ].join('   ·   '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: _muted, fontSize: 15),
-              ),
-              if (item.flags.any(
-                (f) => f != ItemFlag.corrupted && f != ItemFlag.unidentified,
-              )) ...[
-                const SizedBox(height: 2),
-                Wrap(
-                  spacing: 5,
-                  runSpacing: 4,
-                  children: [
-                    for (final flag in item.flags)
-                      if (flag != ItemFlag.corrupted &&
-                          flag != ItemFlag.unidentified)
-                        _Badge(_flags[flag]!),
-                  ],
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: _muted, fontSize: 15),
                 ),
+                if (item.flags.any(
+                  (f) => f != ItemFlag.corrupted && f != ItemFlag.unidentified,
+                )) ...[
+                  const SizedBox(height: 2),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    children: [
+                      for (final flag in item.flags)
+                        if (flag != ItemFlag.corrupted &&
+                            flag != ItemFlag.unidentified)
+                          _Badge(_flags[flag]!),
+                    ],
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ],

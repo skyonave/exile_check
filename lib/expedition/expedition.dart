@@ -16,6 +16,8 @@ enum ExpeditionStatus {
   noPrices,
   noOcr,
   noFrame,
+  priceError,
+  displayError,
   error,
 }
 
@@ -193,7 +195,10 @@ class Expedition extends ChangeNotifier {
       _polling = false;
       if (_enabled) {
         final delay = switch (status) {
-          ExpeditionStatus.error || ExpeditionStatus.noOcr => 5000,
+          ExpeditionStatus.error ||
+          ExpeditionStatus.priceError ||
+          ExpeditionStatus.displayError ||
+          ExpeditionStatus.noOcr => 5000,
           ExpeditionStatus.noFrame => 1500,
           _ => _page == null ? 750 : 420,
         };
@@ -204,6 +209,7 @@ class Expedition extends ChangeNotifier {
 
   Future<void> _price(ScanPage page, int run) async {
     bool current() => _enabled && _revision == run && _lastLeague == league();
+    var displaying = false;
     try {
       final assets = page.lines
           .expand((r) => r.rewards.map((e) => e.asset))
@@ -231,6 +237,7 @@ class Expedition extends ChangeNotifier {
         _status(ExpeditionStatus.noPrices);
         return;
       }
+      displaying = true;
       await present(page, tags, currency, current);
       if (current()) {
         priced = tags.length;
@@ -240,8 +247,16 @@ class Expedition extends ChangeNotifier {
     } catch (error, stack) {
       if (!current()) return;
       unawaited(clear());
-      diagnostics.error('expedition-price', error, stack);
-      _status(ExpeditionStatus.error);
+      diagnostics.error(
+        displaying ? 'expedition-display' : 'expedition-price',
+        error,
+        stack,
+      );
+      _status(
+        displaying
+            ? ExpeditionStatus.displayError
+            : ExpeditionStatus.priceError,
+      );
       _retry = DateTime.now().add(const Duration(seconds: 5));
     }
   }

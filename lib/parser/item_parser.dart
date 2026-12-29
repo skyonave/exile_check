@@ -97,8 +97,9 @@ final class ItemParser {
     }
     if (rarity == Rarity.gem) body.normalizeGem();
 
-    var base = names.length == 2 ? names.last : names.first;
-    if (rarity == Rarity.normal && names.length == 1) {
+    var base = names.last;
+    if (rarity == Rarity.unique ||
+        (rarity == Rarity.normal && names.length == 1)) {
       // Extra sockets can appear without Quality. Keep genuine names such
       // as Exceptional Verisium when neither equipment field is present.
       final equipment = body.properties.any(
@@ -114,7 +115,9 @@ final class ItemParser {
       itemClass: first.text,
       rarity: rarity,
       rarityText: second.text,
-      title: names.first,
+      // A one-line unique has only a base, even without an Unidentified flag.
+      // Keep title == baseType so the picker never treats it as a unique name.
+      title: rarity == Rarity.unique && names.length == 1 ? base : names.first,
       baseType: names.length == 1 && rarity == Rarity.magic ? null : base,
       flags: Set.unmodifiable(body.status),
       properties: List.unmodifiable(body.properties),

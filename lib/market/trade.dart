@@ -4,6 +4,7 @@ import 'dart:io';
 import 'stat_aliases.dart';
 
 import '../catalog/base_names.dart';
+import '../catalog/item_catalog.dart';
 import '../parser/lexicon.dart';
 import '../parser/item.dart';
 import 'filters.dart';
@@ -395,24 +396,37 @@ class Trade {
         .toList();
   }
 
-  Future<List<String>> uniqueNames(PoeItem item) async {
+  Future<List<String>> uniqueNames(
+    PoeItem item, {
+    List<UniqueVariant> variants = const [],
+  }) async {
     final host = item.english ? 'www.pathofexile.com' : 'ru.pathofexile.com';
-    final base = keyOf(item.baseType ?? item.title);
-    final entries = await _entries(host, 'items');
-    return entries
-        .where(
-          (e) =>
-              e['type'] is String &&
-              keyOf(e['type'] as String) == base &&
-              object(e['flags'])['unique'] == true,
-        )
-        .map((e) => e['name'])
-        .whereType<String>()
-        .map((name) => name.trim())
-        .where((s) => s.isNotEmpty)
-        .toSet()
-        .toList()
+    final base = uniqueKey(item.baseType ?? item.title);
+    final local = variants.map((v) => v.name(item.english)).toSet().toList()
       ..sort();
+    List<Json> entries;
+    try {
+      entries = await _entries(host, 'items');
+    } on Exception {
+      if (local.isEmpty) rethrow;
+      return local;
+    }
+    final names =
+        entries
+            .where(
+              (e) =>
+                  e['type'] is String &&
+                  uniqueKey(e['type'] as String) == base &&
+                  object(e['flags'])['unique'] == true,
+            )
+            .map((e) => e['name'])
+            .whereType<String>()
+            .map((name) => name.trim())
+            .where((s) => s.isNotEmpty && s != 'INCOMPLETE' && s != 'НЕ ГОТОВО')
+            .toSet()
+            .toList()
+          ..sort();
+    return names.isEmpty ? local : names;
   }
 
   Future<String> _resolveBase(PoeItem item, String host) async {
@@ -473,7 +487,11 @@ class Trade {
     final item = check.item;
     final ru = !item.english;
     final host = ru ? 'ru.pathofexile.com' : 'www.pathofexile.com';
-    var base = item.baseType;
+    final variant = check.unique;
+    final uniqueName =
+        variant?.name(item.english) ??
+        (item.needsUniqueChoice ? check.uniqueFilter : null);
+    var base = variant?.type(item.english) ?? item.baseType;
     final category = tradeCategory(item);
     if ((exactBase || category == null) &&
         (base == null || (item.rarity == Rarity.normal && category != null))) {
@@ -499,7 +517,7 @@ class Trade {
           corruption: corruption,
           identification: identification,
           exactBase: exactBase,
-          uniqueName: check.uniqueFilter,
+          uniqueName: uniqueName,
         );
       } on AmbiguousPassive catch (error) {
         // Distinct passives can have one translated name. Resolve labels by
@@ -533,7 +551,7 @@ class Trade {
         exactBase: true,
         identification: Identification.identified,
         corruption: Corruption.any,
-        uniqueName: check.uniqueFilter,
+        uniqueName: uniqueName,
       );
       await _learnBase(url, league, reference, aliases);
       if (revision != _revision) {

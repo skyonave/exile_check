@@ -3,6 +3,62 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:win32/win32.dart';
 
 void main() {
+  testWidgets('first hotkey copies even with a zero initial sequence', (
+    tester,
+  ) async {
+    var version = 0;
+    var copies = 0;
+    final result = ClipboardService.captureOnce(
+      sequence: () => version,
+      copy: () {
+        copies++;
+        return true;
+      },
+      readText: () async => version == 1 ? 'first item' : fail('stale read'),
+    );
+    await tester.pump(const Duration(milliseconds: 12));
+    version = 1;
+    await tester.pump(const Duration(milliseconds: 12));
+    expect(await result, 'first item');
+    expect(copies, 1);
+  });
+
+  testWidgets('waits for text after a clipboard change without copying twice', (
+    tester,
+  ) async {
+    var version = 7;
+    final responses = <String?>[null, '  ', 'new item'];
+    final result = ClipboardService.captureOnce(
+      sequence: () => version,
+      copy: () {
+        version++;
+        return true;
+      },
+      readText: () async => responses.removeAt(0),
+    );
+    await tester.pump(const Duration(milliseconds: 48));
+    expect(await result, 'new item');
+    expect(version, 8);
+  });
+
+  testWidgets('an unchanged zero sequence or image alone yields no item', (
+    tester,
+  ) async {
+    for (final image in [false, true]) {
+      var version = 0;
+      final result = ClipboardService.captureOnce(
+        sequence: () => version,
+        copy: () {
+          if (image) version++;
+          return true;
+        },
+        readText: () async => image ? null : fail('stale read'),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(await result, isNull);
+    }
+  });
+
   testWidgets('repeated checks with Alt held copy each new item', (
     tester,
   ) async {

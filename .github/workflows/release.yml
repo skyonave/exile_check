@@ -3,7 +3,6 @@ on:
   push:
     branches: [main]
     paths: ['pubspec.yaml']
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:

@@ -277,9 +277,7 @@ class ItemScreenState extends State<ItemScreen> {
     if (load == null || check == null) return null;
     return _uniqueIcons.putIfAbsent(
       name,
-      () => load(
-        PriceCheck(check.item, check.match, uniqueFilter: name),
-      ),
+      () => load(check.selectUnique(name)),
     );
   }
 
@@ -422,14 +420,7 @@ class ItemScreenState extends State<ItemScreen> {
     });
     try {
       final results = await market.search(
-        _uniqueName == null
-            ? check
-            : PriceCheck(
-                check.item,
-                check.match,
-                asset: check.asset,
-                uniqueFilter: _uniqueName,
-              ),
+        _uniqueName == null ? check : check.selectUnique(_uniqueName!),
         _visible,
         identification: _identification,
         corruption: _corruption,

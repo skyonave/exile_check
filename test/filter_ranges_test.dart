@@ -134,7 +134,11 @@ Gold Ring
       num? total(String k) =>
           fs.singleWhere((f) => f.id == 'pseudo.pseudo_total_$k').value;
       expect(total('elemental_resistance'), 65);
-      expect(fs.where((f) => f.pseudo), hasLength(2));
+      expect(fs.where((f) => f.section == FilterSection.pseudo), hasLength(2));
+      expect(fs.where((f) => f.slotLimit != null).map((f) => f.id), [
+        'pseudo.pseudo_number_of_empty_prefix_mods',
+        'pseudo.pseudo_number_of_empty_affix_mods',
+      ]);
       expect(total('attributes'), 15);
       expect(
         fs

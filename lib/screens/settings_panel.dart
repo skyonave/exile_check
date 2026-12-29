@@ -315,6 +315,14 @@ class SettingsPanel extends StatelessWidget {
                     'Нет распознавания текста на русском или английском',
                     'Russian and English text recognition unavailable',
                   ),
+                  ExpeditionStatus.priceError => t(
+                    'Не удалось получить цены. Повторяю…',
+                    'Price lookup failed. Retrying…',
+                  ),
+                  ExpeditionStatus.displayError => t(
+                    'Не удалось показать цены. Повторяю…',
+                    'Price overlay failed. Retrying…',
+                  ),
                   ExpeditionStatus.error => t(
                     'Ошибка сканирования. Повторяю…',
                     'Scan failed. Retrying…',

@@ -3,6 +3,31 @@ import 'dart:convert';
 import '../parser/item.dart';
 import '../parser/lexicon.dart' show keyOf;
 
+final _spaces = RegExp(r'\s+');
+String uniqueKey(String text) =>
+    keyOf(text).replaceAll('’', "'").replaceAll(_spaces, ' ');
+
+/// One Trade name + base pair. Several pairs may share a picture or a name.
+class UniqueVariant {
+  const UniqueVariant(
+    this.en,
+    this.base,
+    this.ru,
+    this.ruBase,
+    this.icon,
+    this.category,
+  );
+  final String en, base, ru, ruBase, icon, category;
+  String name(bool english) => english ? en : ru;
+  String type(bool english) => english ? base : ruBase;
+  bool matches(String title) {
+    final key = uniqueKey(title);
+    return key == uniqueKey(en) ||
+        key == uniqueKey(ru) ||
+        (en == 'Thunderfist' && key == 'громовой кулак');
+  }
+}
+
 typedef CatalogMatch = ({
   String baseId,
   String baseName,
@@ -15,8 +40,33 @@ typedef CatalogMatch = ({
 /// Localised aliases point to the same entry. A collision is not a match.
 final class ItemCatalog {
   final _index = <(String, String), List<_Entry>>{};
+  final _variants = <(bool, String), List<UniqueVariant>>{};
 
-  ItemCatalog.fromJson(String text) {
+  List<UniqueVariant> variantsFor(PoeItem item) => item.rarity == Rarity.unique
+      ? _variants[(item.english, uniqueKey(item.baseType ?? item.title))] ??
+            const []
+      : const [];
+
+  ItemCatalog.fromJson(String text, {String? uniques}) {
+    if (uniques != null) {
+      final groups = jsonDecode(uniques) as Map<String, dynamic>;
+      for (final group in groups.entries) {
+        for (final row in group.value as List) {
+          final variant = UniqueVariant(
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            group.key,
+          );
+          for (final english in [true, false]) {
+            final key = (english, uniqueKey(variant.type(english)));
+            (_variants[key] ??= []).add(variant);
+          }
+        }
+      }
+    }
     final data = jsonDecode(text) as Map<String, dynamic>;
     if (data['version'] != 1) {
       throw const FormatException('Unknown catalog version');

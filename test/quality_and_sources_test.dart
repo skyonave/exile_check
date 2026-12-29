@@ -102,7 +102,7 @@ Waystone
 --------
 { Desecrated Prefix Modifier }
 Area contains 2 additional Abysses''')!;
-      final f = Criterion.from(item).single;
+      final f = Criterion.from(item).singleWhere((f) => f.canSwitchDesecration);
       final index = StatIndex([
         {
           'id': 'desecrated.stat_3490187949',

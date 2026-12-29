@@ -31,11 +31,19 @@ class RewardReader {
     caseSensitive: false,
   );
   static final _suffix = RegExp(r'\(\s*([0-9ilтз|]{1,4})\s*\)');
-  static final _brokenSuffix = RegExp(r'\s+(?:[oо]|\(\s*л)\s*\)$');
+  static final _brokenSuffix = RegExp(r'\s*(?:[oо]|\(\s*л)\s*\)$');
   static final _separator = RegExp(r'^[\s,;+]*$');
   static final _noise = RegExp(r'[^а-яa-z0-9]');
-  static String _key(String s) =>
-      keyOf(s).replaceAll('0rb', 'orb').replaceAll(_noise, '');
+  static final _cyrillic = RegExp('[а-я]');
+  static final _lookalikes = RegExp('[abcehkmoptxy]');
+  static String _key(String s) {
+    final key = keyOf(s).replaceAll('0rb', 'orb').replaceAll(_noise, '');
+    // Windows OCR mixes scripts even within a single Russian word.
+    if (!_cyrillic.hasMatch(key)) return key;
+    return key.replaceAllMapped(_lookalikes, (m) {
+      return 'авсенкмортху'['abcehkmoptxy'.indexOf(m[0]!)];
+    });
+  }
 
   // At most two OCR substitutions/insertions. Reject tied candidates and
   // never infer a level or change a number in a reward name.
@@ -140,11 +148,18 @@ class RewardReader {
     final counts = {
       for (final text in readings)
         if (_suffix.allMatches(text).singleOrNull case final m?)
-          if (m.end == text.length) m[1]!,
+          if (m.end == text.length) m[1]!.replaceAll(RegExp(r'^[ilт|]$'), '1'),
     };
     for (var lower in readings) {
-      if (counts.singleOrNull == '1' && _brokenSuffix.hasMatch(lower)) {
-        lower = lower.replaceFirst(_brokenSuffix, ' (1)');
+      if (_brokenSuffix.hasMatch(lower)) {
+        final name = lower.replaceFirst(_brokenSuffix, '');
+        // With only one OCR language, accept a damaged single-count marker
+        // only on an exact, unambiguous rune name.
+        if (counts.singleOrNull == '1' ||
+            (counts.isEmpty &&
+                _names[_key(name)]?.singleOrNull?.group == 'Runes')) {
+          lower = '$name (1)';
+        }
       }
       final parts = <Reward>[];
       var score = 0;

@@ -290,6 +290,9 @@ final class PoeArtwork {
 
   /// Only use a shared image for translation when both sides are unambiguous.
   Future<String?> englishName(PriceCheck check, {bool baseOnly = false}) async {
+    if (check.unique case final variant?) {
+      return baseOnly ? variant.base : variant.en;
+    }
     final item = check.item;
     final unique = item.rarity == Rarity.unique;
     final direct = unique && !baseOnly
@@ -335,6 +338,7 @@ final class PoeArtwork {
   }
 
   Future<Uri?> resolve(PriceCheck check) async {
+    if (check.unique case final variant?) return _iconUrl(variant.icon);
     final icon = check.uniqueFilter == null ? check.match?.icon : null;
     if (icon != null) return _iconUrl(icon);
     final item = check.item;

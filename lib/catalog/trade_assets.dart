@@ -86,6 +86,7 @@ final class TradeAssets {
   Iterable<TradeAsset> get all => _ids.values;
   TradeAsset? byId(String id) => _ids[_aliases[id] ?? id];
   TradeAsset? forItem(PoeItem item) {
+    if (item.rarity == Rarity.unique) return null;
     final exact = named(item.title);
     if (exact != null &&
         (!item.isGem ||

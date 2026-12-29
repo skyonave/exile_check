@@ -149,14 +149,36 @@ void main() {
     });
   });
 
+  test('small rune labels reject a bright facet but keep two real digits', () {
+    final labels = decodeLabels(const [
+      '..................... ..............',
+      '..................... ..............',
+      '..........2.....342.. .....fff...fff',
+      '.....aab7..441259a6.. ....ffff..ffff',
+      '....9f27eb.476653.... ......ff....ff',
+      '.....1..df.7bab94.... ......ff....ff',
+      '........99.69aec8544. ......ff....ff',
+      '.......9a...26da7895. ......ff....ff',
+      '.......bf8..17a64673. ......ff....ff',
+      '.....114cf...378874.. ......ff....ff',
+      '....47729f51148ca6211 ......ff....ff',
+      '...4ab929f4357ac83144 ......ff....ff',
+      '...8ea.1df.49a7...377 ..............',
+      '..2..27dc3.4a93..3678 ..............',
+      '..4..144224763..25778 ..............',
+    ]);
+    expect(
+      labels.map((p) => stackSize(p, lowResolution: true, brightArt: true)),
+      [3, 11],
+    );
+  });
+
   test('fixed slots map to bundled trade assets', () {
     for (final tab in StashTab.values.where((t) => !t.grid)) {
       final centers = <(int, int)>{};
-      for (final (index, (x, y, id)) in tab.sockets.indexed) {
+      for (final (x, y, id) in tab.sockets) {
         expect(centers.add((x, y)), isTrue, reason: tab.name);
-        for (final key in [?id, ...?tab.alternatives(index)]) {
-          expect(assets.byId(key), isNotNull, reason: key);
-        }
+        if (id != null) expect(assets.byId(id), isNotNull, reason: id);
       }
       expect(centers, isNotEmpty);
     }
@@ -312,6 +334,60 @@ void main() {
       }
     },
   );
+
+  test('fixed rune slots identify stacks without an icon index', () {
+    const width = 944, height = 1152;
+    for (final (tab, expected) in [
+      (
+        StashTab.runes2,
+        {
+          17: 'ancient-rune-of-splinters',
+          18: 'ancient-rune-of-dueling',
+          30: 'ancient-rune-of-extraction',
+          31: 'ancient-rune-of-blades',
+        },
+      ),
+      (StashTab.idols, {8: 'stag-idol', 9: 'rabbit-idol', 10: 'fox-idol'}),
+    ]) {
+      for (final dy in [0, 38]) {
+        final bytes = Uint8List(width * height * 4);
+        final frame = StashFrame(bytes, width, height);
+        for (final (index, (x, y, _)) in tab.sockets.indexed) {
+          for (final d in [-30, 30]) {
+            final start = 4 * ((y + dy + d) * width + x - 22);
+            bytes.fillRange(start, start + 44 * 4, 160);
+          }
+          if (!expected.containsKey(index)) continue;
+          for (var j = -28; j < 28; j++) {
+            for (var i = -28; i < 28; i++) {
+              final at = 4 * ((y + dy + j) * width + x + i);
+              bytes[at] = 30;
+              if (j >= -22 &&
+                  j < -12 &&
+                  i >= -22 &&
+                  i < -18 &&
+                  (i >= -20 || j == -21)) {
+                bytes.fillRange(at, at + 3, 255);
+              }
+            }
+          }
+        }
+        final capture = StashCapture(frame, (
+          window: 1,
+          width: 2048,
+          height: height,
+        ));
+        expect(capture.tab, tab);
+        expect(capture.needsIcons, isFalse);
+        final read = frame.read({}, tab: tab, dy: dy)!;
+        expect(read.pending, isEmpty);
+        expect(read.counts, {for (final id in expected.values) id: 1});
+        for (final entry in expected.entries) {
+          expect(read.positions[entry.value]!.single.slot, entry.key);
+        }
+      }
+    }
+  });
 
   test('one exchange snapshot, partial valuation and sorting', () {
     final summary = StashSummary(
@@ -531,6 +607,7 @@ void main() {
       await scan();
       expect(find.text('≈ 86'), findsOneWidget);
       expect(find.textContaining('Вкладка не распознана'), findsOneWidget);
+      expect(find.textContaining('Прошлый скан'), findsOneWidget);
       expect(StashSnapshot.load(file)!.read.counts['divine'], 83);
       await scan();
       expect(find.text('Quad 24×24'), findsOneWidget);

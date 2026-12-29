@@ -8,12 +8,14 @@ import 'package:flutter/services.dart';
 import 'package:win32/win32.dart' as win;
 
 import '../catalog/trade_assets.dart';
+import '../services/artwork_bundle.dart';
+import '../services/diagnostics.dart';
 import '../services/chat_bindings.dart';
 import 'reader.dart';
 import 'quad.dart';
 import 'offer_marks.dart';
 
-enum StashError { game, frame, tab, tooltip }
+enum StashError { game, frame, tab, tooltip, artwork, failed }
 
 typedef StashViewport = ({int window, int width, int height});
 typedef StashScan = ({StashTab tab, StashRead read});
@@ -27,7 +29,12 @@ class StashCapture {
       _width = frame.width,
       _pixels = TransferableTypedData.fromList([frame.bgra]) {
     special = layout == null ? frame.specialLayout() : null;
+    needsIcons =
+        !tab.grid &&
+        (tab.sockets.any((slot) => slot.$3 == null) ||
+            !frame.trustPositions(tab, special?.dy ?? 0));
   }
+  late final bool needsIcons;
   late final ({StashTab tab, int dy})? special;
 
   final StashViewport viewport;
@@ -61,9 +68,10 @@ class StashScanner {
   Future<QuadIndex> prepareQuad(TradeAssets assets) async {
     try {
       return await (_quad ??= _buildIndex(assets));
-    } catch (_) {
+    } catch (error, stack) {
       _quad = null;
-      rethrow;
+      diagnostics.error('stash-index', error, stack);
+      throw StashError.artwork;
     }
   }
 
@@ -77,11 +85,12 @@ class StashScanner {
     for (var i = 0; i < items.length; i += 12) {
       await Future.wait(
         items.skip(i).take(12).map((item) async {
-          final bytes = await rootBundle.load(item.asset);
+          final bytes = await artworkBundle.load(item.asset);
           final base = item.group == 'Base', unique = item.uniqueBase != null;
+          final fragment = item.ninjaGroup == 'Fragments';
           var w = 1, h = 1;
           // PoE2DB WebP canvases have a small border around each 104px cell.
-          if ((base || unique) &&
+          if ((base || unique || fragment) &&
               bytes.lengthInBytes >= 30 &&
               bytes.getUint32(12) == 0x56503858) {
             int dimension(int offset) =>
@@ -94,14 +103,20 @@ class StashScanner {
             w = (dimension(24) / unit).round().clamp(1, 4);
             h = (dimension(27) / unit).round().clamp(1, 4);
           }
+          final rgba = await _rgba(bytes);
+          // The game centres the square focus illustration in a 2×3 slot.
+          final focus = item.id.startsWith('unique:Foci:') && w == 2 && h == 2;
           index.add(
             item.id,
-            await _rgba(bytes),
+            rgba,
             w,
-            h,
+            focus ? 3 : h,
+            centerSquare: focus,
             base: base,
             unique: unique,
             markedOnly: unique && bases.contains(item.asset),
+            fragment: fragment,
+            keyEmblem: item.en.contains('Reliquary Key'),
             single:
                 item.group == 'LineageSupportGems' || item.group == 'UncutGems',
           );
@@ -112,7 +127,7 @@ class StashScanner {
     // ordinary base icon when the offer itself carries unique markers.
     const mammoth = 'unique:Gloves:caged mammoth:titan mitts';
     if (assets.byId(mammoth) != null) {
-      final bytes = await rootBundle.load('assets/artwork/GlovesStr07.png');
+      final bytes = await artworkBundle.load('assets/artwork/GlovesStr07.png');
       index.add(
         mammoth,
         await _rgba(bytes),
@@ -121,6 +136,14 @@ class StashScanner {
         unique: true,
         markedOnly: true,
       );
+    }
+    // The catalog uses the plain crest shield. The in-game unique also
+    // has a flaming variant, sampled from a confirmed 2×3 vendor offer.
+    const phoenix =
+        'unique:Crest_Shields:rise of the phoenix:omen crest shield';
+    if (assets.byId(phoenix) != null) {
+      final bytes = await artworkBundle.load('assets/artwork/phoenix-2x3.rgb');
+      index.addOfferSignature(phoenix, Uint8List.sublistView(bytes), 2, 3);
     }
     return index;
   }
@@ -144,7 +167,7 @@ class StashScanner {
   }
 
   Future<Uint8List> _decode(String path) async =>
-      iconSignature(await _rgba(await rootBundle.load(path)));
+      iconSignature(await _rgba(await artworkBundle.load(path)));
 
   Future<Uint8List> _rgba(ByteData bytes) async {
     final codec = await ui.instantiateImageCodec(
@@ -170,9 +193,10 @@ class StashScanner {
   Future<Map<String, Uint8List>> _prepare(TradeAssets assets) async {
     try {
       return await (_icons ??= _load(assets));
-    } catch (_) {
+    } catch (error, stack) {
       _icons = null;
-      rethrow;
+      diagnostics.error('stash-icons', error, stack);
+      throw StashError.artwork;
     }
   }
 
@@ -195,7 +219,9 @@ class StashScanner {
   ) async {
     final scan = capture.tab.grid
         ? await capture.read(index: await prepareQuad(all))
-        : await capture.read(icons: await _prepare(currency));
+        : await capture.read(
+            icons: capture.needsIcons ? await _prepare(currency) : const {},
+          );
     viewport = capture.viewport;
     layout = capture.layout;
     folderOffset = capture.special?.dy ?? 0;

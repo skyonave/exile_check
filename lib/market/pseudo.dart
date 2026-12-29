@@ -1,5 +1,58 @@
 part of 'filters.dart';
 
+Iterable<Criterion> _emptyAffixFilters(PoeItem item) sync* {
+  if (item.flags.contains(ItemFlag.unidentified)) return;
+  final limit = switch (item.rarity) {
+    Rarity.magic => 1,
+    Rarity.rare => switch (itemSection(item.itemClass)) {
+      'Jewels' || 'Tablet' => 2,
+      _ => 3,
+    },
+    _ => 0,
+  };
+  if (limit == 0) return;
+
+  // Only an affix header identifies both the side and the complete group.
+  // Never infer unused slots from the number of lines on a plain copy.
+  var prefixes = 0, suffixes = 0;
+  for (final m in item.modifiers) {
+    if (m.kind == AffixKind.implicit ||
+        m.sources.any(Criterion._enhancements.contains)) {
+      continue;
+    }
+    switch (m.kind) {
+      case AffixKind.prefix:
+        prefixes++;
+      case AffixKind.suffix:
+        suffixes++;
+      default:
+        return;
+    }
+  }
+  if (prefixes + suffixes == 0 || prefixes > limit || suffixes > limit) return;
+  for (final (kind, ru, en, used, capacity) in [
+    ('prefix', 'Префиксы', 'Prefixes', prefixes, limit),
+    ('suffix', 'Суффиксы', 'Suffixes', suffixes, limit),
+    (
+      'affix',
+      'Всего аффиксов',
+      'Total affixes',
+      prefixes + suffixes,
+      limit * 2,
+    ),
+  ]) {
+    final free = capacity - used;
+    if (free == 0) continue;
+    yield Criterion(
+      '${item.english ? en : ru}  $free',
+      'pseudo.pseudo_number_of_empty_${kind}_mods',
+      group: 'pseudo',
+      value: free,
+      slotLimit: capacity,
+    );
+  }
+}
+
 // Only complete, unconditional templates contribute. A conditional resistance
 // (e.g. "while on Low Life") must not raise the always-on total.
 const _elements = {

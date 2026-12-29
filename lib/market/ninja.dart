@@ -13,6 +13,15 @@ String amount(num value) {
       .replaceAll('.', ',');
 }
 
+/// Display only. Sort lots and compare highlight thresholds at full precision.
+String overlayAmount(num total) {
+  final tenths = (total * 10).round();
+  if (tenths == 0 && total > 0) return '<0,1';
+  return tenths % 10 == 0
+      ? '${tenths ~/ 10}'
+      : '${tenths ~/ 10},${tenths % 10}';
+}
+
 String unit(String id) => switch (id) {
   'divine' => 'div',
   'exalted' => 'ex',
@@ -252,6 +261,7 @@ class Ninja {
     } else {
       final corrupted = check.item.flags.contains(ItemFlag.corrupted);
       final base =
+          check.unique?.base ??
           check.match?.baseName ??
           await translateBase?.call() ??
           check.item.baseType;

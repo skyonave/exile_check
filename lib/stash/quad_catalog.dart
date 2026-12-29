@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../catalog/trade_assets.dart';
 import '../catalog/sections.dart';
 import '../market/price_check.dart';
+import '../services/artwork_bundle.dart';
 
 String _key(String url) => sha256.convert(utf8.encode(url)).toString();
 String _title(String name) =>
@@ -15,7 +16,7 @@ Future<TradeAssets> quadCatalog(
   TradeAssets exchange, {
   AssetBundle? bundle,
 }) async {
-  final source = bundle ?? rootBundle;
+  final source = bundle ?? artworkBundle;
   final manifest = await AssetManifest.loadFromAssetBundle(source);
   final files = manifest.listAssets().toSet();
   final items = <String, TradeAsset>{};

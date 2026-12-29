@@ -90,12 +90,30 @@ double _favourScore(Uint8List a, Uint8List b) {
   return ab / math.sqrt(aa * bb);
 }
 
+Uint8List _keyDetail(int Function(int, int, int) channel) =>
+    Uint8List.fromList([
+      for (var y = 17; y < 28; y++)
+        for (var x = 17; x < 29; x++)
+          for (var c = 0; c < 3; c++) channel(x, y, c),
+    ]);
+
 class QuadIndex {
   static const reviewThreshold = .75;
   final _groups = <(_Size, bool), List<_Template>>{};
   final _offerIcons = <_Size, List<_Template>>{};
   final _single = <String>{};
+  final _fragments = <String>{};
+  final _art = <String, Uint8List>{};
+  final _emblems = <String, Uint8List>{};
   final _stacks = <_Template>[];
+
+  void addOfferSignature(String id, Uint8List pixels, int width, int height) {
+    if (pixels.length != 14 * 14 * 3) throw FormatException(id);
+    (_offerIcons[(width, height)] ??= []).add(
+      (id: id, pixels: pixels, unique: true, base: false),
+    );
+  }
+
   void add(
     String id,
     Uint8List rgba,
@@ -105,8 +123,14 @@ class QuadIndex {
     bool unique = false,
     bool markedOnly = false,
     bool single = false,
+    bool centerSquare = false,
+    bool fragment = false,
+    bool keyEmblem = false,
   }) {
     if (single) _single.add(id);
+    if (fragment && !id.endsWith('-splinter') && id != 'call-of-the-shadows') {
+      _fragments.add(id);
+    }
     final size = (width, height);
     if (_tiers[id] case final family?) {
       if (id != family.first) return;
@@ -120,20 +144,70 @@ class QuadIndex {
       ));
     }
     int pixel(int x, int y, int c) {
+      if (centerSquare) {
+        y = ((y + .5) * 1.5 - 8).floor();
+        if (y < 0 || y >= 32) return 0;
+      }
       final k = (32 * y + x) * 4;
       return rgba[k + c] * rgba[k + 3] ~/ 255;
     }
 
-    for (final mask in [false, if (!base && !unique) true]) {
+    if (keyEmblem) _emblems[id] = _keyDetail(pixel);
+    for (final mask in [false, if (!base && !unique && !single) true]) {
       final icon = (
         id: id,
         base: base,
         unique: unique,
         pixels: _sample(pixel, mask),
       );
+      if (!mask && !base && !unique) _art[id] = icon.pixels;
       if (unique) (_offerIcons[size] ??= []).add(icon);
       if (!markedOnly) (_groups[(size, mask)] ??= []).add(icon);
     }
+  }
+
+  // Similar runes and keys share the same background. Compare the artwork
+  // where the variants actually differ, without counting the stack label.
+  void _resolveVariants(_Board board, int x, int y, List<_Template> choices) {
+    final ids = choices.map((c) => c.id).toSet();
+    if (ids.length < 2 || ids.any((id) => !_art.containsKey(id))) return;
+    // On reliquary keys the only difference can be a tiny Roman numeral.
+    if (ids.every(_emblems.containsKey)) {
+      final image = board.emblem(x, y);
+      final scores = {
+        for (final id in ids) id: similarity(image, _emblems[id]!),
+      };
+      final keys = ids.toList()
+        ..sort((a, b) => scores[b]!.compareTo(scores[a]!));
+      final best = scores[keys.first]!;
+      if (best >= .87 && best - scores[keys[1]]! >= .012) {
+        choices.removeWhere((c) => c.id != keys.first);
+      }
+      return;
+    }
+    final image = board.sample(x, y, (1, 1), false);
+    final scores = <String, double>{};
+    for (final id in ids) {
+      scores[id] = _contrastScore(image, _art[id]!);
+    }
+    final sorted = ids.toList()
+      ..sort((a, b) => scores[b]!.compareTo(scores[a]!));
+    final winner = sorted.first;
+    if (scores[winner]! < .87) return;
+    final a = _art[winner]!;
+    for (final id in sorted.skip(1)) {
+      final b = _art[id]!;
+      var delta = 0, separation = 0;
+      for (var i = 0; i < image.length; i++) {
+        if (i < 42 * 5 && i % 42 < 3 * 5) continue;
+        final difference = a[i] - b[i];
+        if (difference.abs() < 18) continue;
+        delta += (2 * image[i] - a[i] - b[i]) * difference;
+        separation += difference * difference;
+      }
+      if (separation < 5000 || delta < .45 * separation) return;
+    }
+    choices.removeWhere((c) => c.id != winner);
   }
 
   // A currency match inside a shield must never split the offer. Several
@@ -255,10 +329,18 @@ class QuadIndex {
         if (entry.value >= best - .035) entry.key,
     ];
     choices.sort((a, b) => scored[b]!.compareTo(scored[a]!));
+    if (!board.layout.tab.offers &&
+        size == (1, 1) &&
+        choices.length > 1 &&
+        choices.every((c) => !c.unique && !c.base)) {
+      _resolveVariants(board, col, row, choices);
+    }
     if (board.side == 24 &&
         size == (1, 1) &&
         choices.length > 1 &&
-        choices.every((v) => !v.unique && !v.base)) {
+        choices.every(
+          (v) => !v.unique && !v.base && !_emblems.containsKey(v.id),
+        )) {
       _confirmStack(board, col, row, choices);
     }
     return (score: best, choices: choices, size: size);
@@ -330,7 +412,12 @@ class QuadIndex {
       if (match.choices.any((v) => v.base)) continue;
       final family = _tiers[first.id];
       final tier = family == null ? 1 : board.tier(x, y);
-      final quantity = first.unique || _single.contains(first.id)
+      final quantity =
+          first.unique ||
+              _single.contains(first.id) ||
+              (_fragments.contains(first.id) &&
+                  !layout.tab.offers &&
+                  board.noStackLabel(x, y, match.size, _art[first.id]!))
           ? 1
           : board.quantity(x, y, tier) ??
                 (layout.tab == StashTab.favours
@@ -667,6 +754,36 @@ class _Board {
     return v;
   }, mask);
 
+  // In free slots a lone fragment may have no count. Only assume one if
+  // the top left still shows the original icon, not an unreadable number.
+  bool noStackLabel(int col, int row, _Size size, Uint8List art) {
+    final actual = sample(col, row, size, false);
+    if (similarity(actual, art) < .88) return false;
+    var changed = 0;
+    for (var y = 0; y < (side == 24 ? 9 : 5) / size.$2; y++) {
+      for (var x = 0; x < (side == 24 ? 10 : 5) / size.$1; x++) {
+        final k = (y * 14 + x) * 3;
+        if (actual[k + 1] > art[k + 1] + 60 && actual[k + 1] > 100) {
+          changed++;
+        }
+      }
+    }
+    return changed < 2;
+  }
+
+  Uint8List emblem(int col, int row) {
+    final size = 28 * zoom;
+    final left = 18 + layout.dx + col * size;
+    final top = 135 + layout.dy + row * size;
+    return _keyDetail(
+      (x, y, c) => frame.channel(
+        (left + (x + .5) * size / 32) * s - .5,
+        (top + (y + .5) * size / 32) * s - .5,
+        c,
+      ),
+    );
+  }
+
   int tier(int col, int row) {
     var bars = 0, previous = false;
     if (side == 12) {
@@ -708,15 +825,18 @@ class _Board {
 
   int? quantity(int col, int row, int tier, {double gain = 1}) {
     if (side == 12) {
-      return stackSize(
-        frame.patch(
-          18 + layout.dx + col * 56 + 28,
-          135 + layout.dy + row * 56 + 28,
-          factor: s,
-          gain: gain,
-        ),
-        lowResolution: frame.height < 1000,
+      final patch = frame.patch(
+        18 + layout.dx + col * 56 + 28,
+        135 + layout.dy + row * 56 + 28,
+        factor: s,
+        gain: gain,
       );
+      if (layout.tab == StashTab.regular && frame.height < 1000) {
+        // Check the outline before accepting a bright facet as another digit.
+        return stackSize(patch, lowResolution: true, fragments: true) ??
+            stackSize(patch);
+      }
+      return stackSize(patch, lowResolution: frame.height < 1000);
     }
     final votes = <int, int>{};
     for (final (dx, step) in [(7, .75), (6, .75), (6, .8)]) {

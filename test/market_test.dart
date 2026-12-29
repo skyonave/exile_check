@@ -170,7 +170,9 @@ void main() {
         final item = parse(
           'Item Class: Tablets\nRarity: Rare\nSample\nOverseer Tablet\n--------\n{ Suffix Modifier }\nMap contains $count additional $plural',
         ).item;
-        final filter = Criterion.from(item).single..enabled = true;
+        final filter = Criterion.from(
+          item,
+        ).singleWhere((f) => f.id == 'explicit')..enabled = true;
         final q = buildQuery(item, item.baseType!, [filter], index)['query'];
         expect(
           q['filters']['type_filters']['filters']['category']['option'],
@@ -222,7 +224,7 @@ void main() {
     ).item;
     final filters = Criterion.from(item);
     for (final f in filters) {
-      f.enabled = true;
+      f.enabled = f.id == 'explicit';
     }
     final q = buildQuery(
       item,
@@ -1238,8 +1240,10 @@ ${damage.replaceFirst('#', '7')}''').item;
         'test/fixtures/trap.ru.txt',
       ).readAsStringSync().replaceFirst('{ Префикс', '{ Расколотое Префикс'),
     );
-    final f = Criterion.from(c.item).singleWhere((f) => f.canSwitchFracture)
-      ..enabled = true;
+    final f = Criterion.from(c.item).singleWhere(
+      (f) => f.mod?.sources.contains(ModSource.fractured) == true,
+    )..enabled = true;
+    expect(f.canSwitchFracture, isTrue);
     final index = StatIndex([
       for (final id in ['fractured', 'explicit'])
         for (final (i, p) in f.parts.indexed)

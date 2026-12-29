@@ -2,7 +2,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../catalog/trade_assets.dart';
-import '../market/ninja.dart';
+import '../services/artwork_bundle.dart';
+import '../market/ninja.dart' show overlayAmount;
 import 'rewards.dart';
 import 'scanner.dart';
 
@@ -10,6 +11,35 @@ class PriceOverlay {
   PriceOverlay(this.assets);
   final TradeAssets assets;
   static const _channel = MethodChannel('exile_check/expedition');
+  static const _units = {'divine': 'Div', 'chaos': 'Chaos', 'exalted': 'Ex'};
+  final _icons = <String, ByteData>{};
+
+  // Keep the three small WebPs across frames. Cache only successful reads so
+  // a temporarily unavailable asset can recover on the next page.
+  Future<ui.Image?> _icon(String currency, int height) async {
+    final asset = assets.byId(currency);
+    if (asset == null) return null;
+    try {
+      final data = _icons[currency] ?? await artworkBundle.load(asset.asset);
+      final codec = await ui.instantiateImageCodec(
+        Uint8List.sublistView(data),
+        targetWidth: height,
+      );
+      try {
+        final image = (await codec.getNextFrame()).image;
+        _icons[currency] = data;
+        return image;
+      } finally {
+        codec.dispose();
+      }
+    } on FlutterError {
+      // PlatformAssetBundle throws FlutterError for a missing asset.
+      return null;
+    } on Exception {
+      // A damaged icon must not hide a valid price.
+      return null;
+    }
+  }
 
   Future<void> clear() => _channel.invokeMethod<void>('clear');
 
@@ -25,13 +55,12 @@ class PriceOverlay {
     final top = tags.first.y - height ~/ 2;
     final bottom = tags.last.y + height - height ~/ 2;
     final max = tags.map((tag) => tag.total).reduce((a, b) => a > b ? a : b);
-    final data = await rootBundle.load(assets.byId(currency)!.asset);
-    final codec = await ui.instantiateImageCodec(
-      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-      targetWidth: height,
-    );
-    final icon = (await codec.getNextFrame()).image;
-    codec.dispose();
+    final icon = await _icon(currency, height);
+    if (!current()) {
+      icon?.dispose();
+      return;
+    }
+    final unit = icon == null ? ' ${_units[currency] ?? currency}' : '';
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     for (final tag in tags) {
@@ -53,17 +82,19 @@ class PriceOverlay {
           ..strokeWidth = scale
           ..color = winner ? const Color(0xffe6be78) : const Color(0xff59616d),
       );
-      final size = height * .78;
-      canvas.drawImageRect(
-        icon,
-        Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
-        Rect.fromLTWH(6 * scale, center - size / 2, size, size),
-        Paint()..filterQuality = FilterQuality.medium,
-      );
+      final size = icon == null ? 0.0 : height * .78;
+      if (icon != null) {
+        canvas.drawImageRect(
+          icon,
+          Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
+          Rect.fromLTWH(6 * scale, center - size / 2, size, size),
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+      }
       final text = TextPainter(
         textDirection: TextDirection.ltr,
         text: TextSpan(
-          text: '${tag.stale ? '~' : ''}${amount(tag.total)}',
+          text: '${tag.stale ? '~' : ''}${overlayAmount(tag.total)}$unit',
           style: TextStyle(
             fontFamily: 'Segoe UI',
             fontSize: 17 * scale,
@@ -81,7 +112,7 @@ class PriceOverlay {
       text.dispose();
     }
     final picture = recorder.endRecording();
-    icon.dispose();
+    icon?.dispose();
     final image = await picture.toImage(width, bottom - top);
     picture.dispose();
     final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);

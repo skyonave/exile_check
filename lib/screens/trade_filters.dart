@@ -17,6 +17,7 @@ Color _tint(FilterSection section) => switch (section) {
   FilterSection.pseudo => const Color(0xff78ddee),
   FilterSection.affixes => _gold,
   FilterSection.desecrated => const Color(0xffcfafff),
+  FilterSection.emptyAffixes => const Color(0xff82ddc6),
 };
 
 class _AtQuality extends StatelessWidget {
@@ -227,7 +228,12 @@ class _FilterRowState extends State<FilterRow> {
                     for (final (i, part) in filter.parts.indexed)
                       _HoverLine(
                         key: ObjectKey(part),
-                        height: height,
+                        height:
+                            i > 0 &&
+                                i == filter.additional.length &&
+                                slider != null
+                            ? height.clamp(38.0, 46.0)
+                            : height,
                         groupHover: hovered,
                         continuation: i > 0,
                         slider: slider == null || i != filter.additional.length
@@ -311,6 +317,7 @@ class _FilterRowState extends State<FilterRow> {
   Widget _sourceToggle(BuildContext context, ModSource source) {
     final (label, icon, color) = sourceMark(context, source);
     final exact = filter.id == source.name;
+    final compact = filter.offerFracture && !exact;
     return Semantics(
       toggled: exact,
       button: true,
@@ -330,7 +337,10 @@ class _FilterRowState extends State<FilterRow> {
             changed();
           },
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            padding: EdgeInsets.symmetric(
+              horizontal: 5,
+              vertical: compact ? 4 : 1,
+            ),
             decoration: BoxDecoration(
               color: exact ? color : null,
               border: Border.all(color: color.withValues(alpha: .66)),
@@ -344,16 +354,18 @@ class _FilterRowState extends State<FilterRow> {
                   size: 14,
                   color: exact ? Colors.black : color,
                 ),
-                const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: TextStyle(
-                    height: 1.15,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                    color: exact ? Colors.black : color,
+                if (!compact) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      height: 1.15,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: exact ? Colors.black : color,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -395,7 +407,10 @@ class _FilterRowState extends State<FilterRow> {
             color: filter.enabled ? tint : const Color(0xffc7cdd7),
           ),
           inputFormatters: [
-            if (part.id == 'ilvl' || part.id == 'gem_level') ...[
+            if (part.slotLimit != null) ...[
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(1),
+            ] else if (part.id == 'ilvl' || part.id == 'gem_level') ...[
               FilteringTextInputFormatter.digitsOnly,
               LengthLimitingTextInputFormatter(3),
             ] else
@@ -553,7 +568,18 @@ class ItemFilters extends StatelessWidget {
     }..removeWhere((_, list) => list.isEmpty);
     final count = filters.fold<int>(0, (n, f) => n + f.parts.length);
     if (count == 0) return const SizedBox.shrink();
-    final height = ((available - groups.length * 26 - 1) / count).clamp(
+    // Reserve room for a hybrid's slider before hover, even in compact views.
+    final budget = available - groups.length * 26 - 1;
+    final reserved = budget >= count * 38
+        ? 0
+        : filters
+              .where(
+                (f) =>
+                    f.additional.isNotEmpty &&
+                    f.parts.any((p) => p.scale != null),
+              )
+              .length;
+    final height = ((budget - reserved * 38) / (count - reserved)).clamp(
       30.0,
       46.0,
     );
@@ -600,6 +626,10 @@ class ItemFilters extends StatelessWidget {
       FilterSection.pseudo => context.tr('Псевдосвойства', 'Pseudo stats'),
       FilterSection.affixes => context.tr('Свойства', 'Modifiers'),
       FilterSection.desecrated => context.tr('Очернения', 'Desecrations'),
+      FilterSection.emptyAffixes => context.tr(
+        'Свободные места',
+        'Empty modifiers',
+      ),
     };
     final variants = group.where((f) => f.legacy);
     final duplicates = variants.fold<int>(0, (n, f) => n + f.copies - 1);

@@ -79,21 +79,6 @@ enum StashTab {
     return (size, size);
   }
 
-  // Some placeholders share their art or have no exact catalogue match.
-  // Keep the choice local to that group instead of suggesting unrelated gear.
-  List<String>? alternatives(int slot) => switch ((this, slot)) {
-    (idols, 8 || 9 || 10) => const ['stag-idol', 'fox-idol', 'rabbit-idol'],
-    (runes2, 17 || 30) => const [
-      'ancient-rune-of-extraction',
-      'ancient-rune-of-splinters',
-    ],
-    (ritual, 13 || 14) => const [
-      'omen-of-chaotic-rarity',
-      'omen-of-chaotic-quantity',
-    ],
-    _ => null,
-  };
-
   bool get offers => this == vendor || this == favours;
   int get rows => switch (this) {
     vendor => 11,
@@ -378,9 +363,10 @@ final _layouts = <StashTab, List<Slot>>{
       'warding-rune-of-bodyguards',
       'warding-rune-of-hollowing',
     ]),
+    // RuneOfTheAncients 1–13, then 27–29. The last three reuse art 1–3.
     ..._row(68, 394, [
-      null,
-      'ancient-rune-of-blades',
+      'ancient-rune-of-splinters',
+      'ancient-rune-of-dueling',
       'ancient-rune-of-the-titan',
       'ancient-rune-of-shattering',
       'ancient-rune-of-prowess',
@@ -394,8 +380,8 @@ final _layouts = <StashTab, List<Slot>>{
       'ancient-rune-of-animosity',
       'ancient-rune-of-detonation',
       'ancient-rune-of-retaliation',
-      null,
-      'ancient-rune-of-dueling',
+      'ancient-rune-of-extraction',
+      'ancient-rune-of-blades',
       'ancient-rune-of-mechanism',
     ]),
     ..._row(68, 538, [
@@ -511,9 +497,9 @@ final _layouts = <StashTab, List<Slot>>{
       'ox-idol',
     ]),
     ..._row(140, 355, [
-      null,
-      null,
-      null,
+      'stag-idol',
+      'rabbit-idol',
+      'fox-idol',
       'panther-idol',
       'stoat-idol',
       'hawk-idol',
@@ -590,8 +576,8 @@ final _layouts = <StashTab, List<Slot>>{
       'omen-of-catalysing-exaltation',
     ], step: 65),
     ..._row(370, 459, [
-      null,
-      null,
+      'omen-of-chaotic-rarity',
+      'omen-of-chaotic-quantity',
       'omen-of-chaotic-monsters',
       'omen-of-chaotic-effectiveness',
     ], step: 65),

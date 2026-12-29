@@ -12,6 +12,7 @@ import '../stash/live_offers.dart';
 import '../stash/offer_overlay.dart';
 import '../stash/highlight.dart';
 import '../services/diagnostics.dart';
+import '../services/artwork_bundle.dart';
 import '../services/release_updates.dart';
 import '../services/update_controller.dart';
 import '../services/update_package.dart';
@@ -594,9 +595,9 @@ class _AppState extends State<App> with WindowListener {
               setState(() {
                 _screen = GlobalKey();
                 _resume = saved;
-                _result = PriceCheck(
+                _result = PriceCheck.fromCatalog(
                   item,
-                  widget.catalog.lookup(item),
+                  widget.catalog,
                   asset: asset,
                 );
                 _icon = asset == null ? _artwork.localIcon(_result!) : null;
@@ -729,7 +730,7 @@ class _AppState extends State<App> with WindowListener {
         _tradeOpen = false;
         _result = item == null
             ? null
-            : PriceCheck(item, widget.catalog.lookup(item), asset: asset);
+            : PriceCheck.fromCatalog(item, widget.catalog, asset: asset);
         _icon = _result == null || asset != null
             ? null
             : _artwork.localIcon(_result!);
@@ -885,7 +886,7 @@ class _AppState extends State<App> with WindowListener {
         onExit: (_) {
           if (!_dragging && !_chatOpen && !_menu) _autoHide.exit();
         },
-        child: child,
+        child: DefaultAssetBundle(bundle: artworkBundle, child: child!),
       ),
       home: ListenableBuilder(
         listenable: widget.updates,

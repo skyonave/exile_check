@@ -128,9 +128,11 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
     mix(line.top);
     mix(line.left);
     const int end = edge - f.height / 250;
-    // At 720p/768p glyphs have very few pixels. Enlarge them before OCR.
+    // Enlarge short reward labels with interpolation so thin letters and
+    // stack brackets survive at common window sizes, including Full HD.
     const bool low_resolution = f.height < 900;
-    const double target = low_resolution && !long_labels ? 2400.0 : 1900.0;
+    const bool enlarge = !long_labels && f.height < 1900;
+    const double target = enlarge ? (low_resolution ? 2400.0 : 2500.0) : 1900.0;
     const int cutoff = low_resolution ? (long_labels ? 70 : 65) : 68;
     const double scale = std::min(target / f.height, (width - 20.0) / (end - line.left));
     const int length = static_cast<int>((end - line.left) * scale);
@@ -146,7 +148,7 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
           return (p.rgbRed + p.rgbGreen + p.rgbBlue) / 3;
         };
         int gray = intensity(0, 0);
-        if (low_resolution) {
+        if (low_resolution || enlarge) {
           const double rx = fx - px, ry = fy - py;
           const double upper = gray * (1-rx) + intensity(1, 0) * rx;
           const double lower = intensity(0, 1) * (1-rx) + intensity(1, 1) * rx;

@@ -201,7 +201,7 @@ class _StashPanelState extends State<StashPanel> {
       _error = e;
     } catch (e, st) {
       diagnostics.error('stash', e, st);
-      _error = StashError.frame;
+      _error = StashError.failed;
     } finally {
       if (mounted) setState(() => _reading = false);
     }
@@ -215,7 +215,12 @@ class _StashPanelState extends State<StashPanel> {
   Widget _icon(String id) {
     final asset = widget.assets.byId(id);
     if (asset == null) return const SizedBox(width: 24);
-    return Image.asset(asset.asset, width: 24, height: 24);
+    return Image.asset(
+      asset.asset,
+      width: 24,
+      height: 24,
+      errorBuilder: (_, _, _) => const SizedBox.square(dimension: 24),
+    );
   }
 
   String _location(Unresolved slot) {
@@ -361,6 +366,14 @@ class _StashPanelState extends State<StashPanel> {
         'Нет кадра игры. Попробуй оконный режим без рамки',
         'No game image. Try borderless windowed mode',
       ),
+      StashError.artwork => t(
+        'Не удалось загрузить иконки. Перезапусти Exile Check.',
+        'Could not load item icons. Restart Exile Check.',
+      ),
+      StashError.failed => t(
+        'Ошибка сканирования. Повтори попытку.',
+        'Scan failed. Try again.',
+      ),
       StashError.tooltip => t(
         'Убери курсор с предмета и повтори сканирование',
         'Move the cursor off the item and scan again',
@@ -488,10 +501,15 @@ class _StashPanelState extends State<StashPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            t(
-                              'Оценка · ${summary.items} шт.',
-                              'Estimated · ${summary.items} items',
-                            ),
+                            error == null
+                                ? t(
+                                    'Оценка · ${summary.items} шт.',
+                                    'Estimated · ${summary.items} items',
+                                  )
+                                : t(
+                                    'Прошлый скан · ${summary.items} шт.',
+                                    'Previous scan · ${summary.items} items',
+                                  ),
                             style: const TextStyle(color: _muted),
                           ),
                           Money(

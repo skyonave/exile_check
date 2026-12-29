@@ -51,7 +51,7 @@ class LiveMarket implements Market {
 
   @override
   Future<List<String>> uniqueNames(PriceCheck check) =>
-      _trade.uniqueNames(check.item);
+      _trade.uniqueNames(check.item, variants: check.variants);
 
   @override
   Future<List<String>> leagues() async {

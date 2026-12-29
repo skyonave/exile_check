@@ -50,10 +50,11 @@ int? stackSize(
   bool quad = false,
   bool compact = false,
   bool fragments = false,
+  bool brightArt = false,
   int tier = 1,
 }) {
   final templates = fragments && lowResolution ? _smallGlyphs : _glyphs;
-  final checkOutline = !quad && (!lowResolution || fragments);
+  final checkOutline = !quad && (!lowResolution || fragments || brightArt);
   var value = 0;
   var left = 4;
   var top = 2;
@@ -120,7 +121,11 @@ int? stackSize(
       // than the white stroke of a one.
       if (n > 0) {
         if (contrast < (digit == 1 || fragments ? 3 : 2.5)) break;
-        if (!lowResolution && digit == 1 && ink / strokes < 128) break;
+        if (digit == 1 &&
+            (!lowResolution || brightArt) &&
+            ink / strokes < (lowResolution ? 110 : 128)) {
+          break;
+        }
       }
       if (compact && n == 0 && !lowResolution && contrast >= 3.4) {
         threshold = .64;
