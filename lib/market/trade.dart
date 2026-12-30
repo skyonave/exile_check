@@ -121,7 +121,7 @@ class Listing {
     final level = number(item['gemLevel']);
     if (level != null) return level.toInt();
     for (final p in rows(item['properties'])) {
-      if (fieldLabels[keyOf(_clean('${p['name']}'))] == Field.level) {
+      if (fieldForKey(keyOf(_clean('${p['name']}'))) == Field.level) {
         return int.tryParse(
           RegExp(r'\d+').firstMatch(_values(p['values']))?[0] ?? '',
         );
@@ -136,7 +136,7 @@ class Listing {
     num? aps;
     final damage = <String, num>{};
     for (final p in rows(item['properties'])) {
-      final field = fieldLabels[keyOf(_clean('${p['name']}'))];
+      final field = fieldForKey(keyOf(_clean('${p['name']}')));
       final raw = _values(p['values']);
       final value = num.tryParse(raw.replaceAll('%', '').replaceAll(',', '.'));
       final id = const {
@@ -185,7 +185,7 @@ class Listing {
                 Field.evasion,
                 Field.energyShield,
                 Field.ward,
-              }.contains(fieldLabels[keyOf(_clean('${p['name']}'))])) &&
+              }.contains(fieldForKey(keyOf(_clean('${p['name']}'))))) &&
           p['name'] is String &&
           _values(p['values']).isNotEmpty)
         _clean('${p['name']} ${_values(p['values'])}'),
@@ -261,19 +261,34 @@ class Listing {
 class LotPages {
   static const pageSize = 10;
 
-  LotPages(this._ids, this._fetch);
+  LotPages(this._ids, Future<List<Listing>> Function(List<String>) fetch)
+    : _fetch = fetch,
+      _pages = null;
+  LotPages.combined(List<LotPages> pages)
+    : _ids = const [],
+      _fetch = null,
+      _pages = pages;
+  final List<LotPages>? _pages;
   final List<String> _ids;
-  final Future<List<Listing>> Function(List<String>) _fetch;
+  final Future<List<Listing>> Function(List<String>)? _fetch;
   final extra = <Listing>[];
   int _offset = 0;
-  bool get available => _offset < _ids.length;
+  bool get available =>
+      _pages?.any((p) => p.available) ?? _offset < _ids.length;
   Future<void>? _pending;
   Future<void> next() =>
       _pending ??= _load().whenComplete(() => _pending = null);
   Future<void> _load() async {
     if (!available) return;
+    if (_pages case final pages?) {
+      final page = pages.firstWhere((p) => p.available);
+      final start = page.extra.length;
+      await page.next();
+      extra.addAll(page.extra.skip(start));
+      return;
+    }
     final chunk = _ids.skip(_offset).take(pageSize).toList();
-    extra.addAll(await _fetch(chunk));
+    extra.addAll(await _fetch!(chunk));
     _offset += chunk.length;
   }
 }
@@ -283,6 +298,7 @@ class Results {
     this.total,
     this.lots, {
     this.link,
+    this.legacyLinks = const {},
     this.statIds = const {},
     this.more,
   });
@@ -330,6 +346,7 @@ class Results {
   final int total;
   final List<Listing> lots;
   final Uri? link;
+  final Map<String, Uri> legacyLinks;
 }
 
 class Trade {
@@ -507,12 +524,13 @@ class Trade {
     final stats = filters.any((f) => f.line != null)
         ? StatIndex(await _entries(host, 'stats'), aliases: aliases)
         : null;
-    Future<Json> query() async {
+    final selections = legacySearches(filters);
+    Future<Json> query(List<Criterion> selection) async {
       try {
         return buildQuery(
           item,
           base ?? item.title,
-          filters,
+          selection,
           stats,
           corruption: corruption,
           identification: identification,
@@ -534,9 +552,9 @@ class Trade {
       }
     }
 
-    Json body;
+    List<Json> bodies;
     try {
-      body = await query();
+      bodies = [for (final selection in selections) await query(selection)];
     } on UnknownStat catch (error) {
       if (base == null ||
           identification == Identification.unidentified ||
@@ -561,9 +579,9 @@ class Trade {
           'Superseded by another search',
         );
       }
-      body = await query();
+      bodies = [for (final selection in selections) await query(selection)];
     }
-    final key = '$url ${jsonEncode(body)}';
+    final key = '$url ${jsonEncode(bodies)}';
     final now = cache.now();
     _recent.removeWhere((_, entry) => !now.isBefore(entry.expires));
     if (_recent[key] case final entry?) {
@@ -572,7 +590,9 @@ class Trade {
     if (_pending[key] case final future?) {
       return future;
     }
-    final task = _request(url, body, league);
+    final task = bodies.length == 1
+        ? _request(url, bodies.single, league)
+        : _legacyResults(url, bodies, league, selections);
     _pending[key] = task;
     try {
       final result = await task;
@@ -587,13 +607,69 @@ class Trade {
     }
   }
 
+  Future<Results> _legacyResults(
+    Uri url,
+    List<Json> bodies,
+    String league,
+    List<List<Criterion>> selections,
+  ) async {
+    final ticket = ++_scheduled;
+    var total = 0;
+    final lots = <Listing>[];
+    final links = <String, Uri>{};
+    final pages = <LotPages>[];
+    final ids = <String>{};
+    for (final (i, body) in bodies.indexed) {
+      // Share the ten-listing budget between the disjoint searches.
+      final limit = ((LotPages.pageSize - lots.length) / (bodies.length - i))
+          .ceil();
+      final result = await _request(
+        url,
+        body,
+        league,
+        groupTicket: ticket,
+        sampleSize: limit,
+      );
+      if (ticket != _scheduled) {
+        throw const MarketError(
+          'Поиск заменён новым запросом',
+          null,
+          'Superseded by another search',
+        );
+      }
+      total += result.total;
+      lots.addAll(result.lots);
+      ids.addAll(result.statIds);
+      if (result.more case final page?) pages.add(page);
+      if (result.link case final link?) {
+        final label = selections[i]
+            .where((f) => f.legacy)
+            .map((f) => '${f.legacyName} ×${f.min.isEmpty ? "1" : f.min}')
+            .join(' · ');
+        links[label] = link;
+      }
+    }
+    if (lots.map((l) => l.currency).toSet().length == 1) {
+      lots.sort((a, b) => a.price.compareTo(b.price));
+    }
+    return Results(
+      total,
+      lots,
+      legacyLinks: links,
+      statIds: ids,
+      more: pages.isEmpty ? null : LotPages.combined(pages),
+    );
+  }
+
   Future<Results> _request(
     Uri url,
     Json body,
     String league, {
     bool paginate = true,
+    int? groupTicket,
+    int sampleSize = LotPages.pageSize,
   }) async {
-    final ticket = ++_scheduled;
+    final ticket = groupTicket ?? ++_scheduled;
     if (_lastPost case final last?) {
       final delay = last
           .add(const Duration(seconds: 2))
@@ -673,7 +749,7 @@ class Trade {
           .toList());
     }
 
-    final first = ids.take(LotPages.pageSize).toList();
+    final first = ids.take(sampleSize).toList();
     final lots = first.isEmpty || ticket != _scheduled
         ? <Listing>[]
         : await fetchBatch(first);

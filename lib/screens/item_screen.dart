@@ -771,7 +771,18 @@ class ItemScreenState extends State<ItemScreen> {
           },
           tip: context.tr('Валюта лотов', 'Listing currency'),
         ),
-      if (link != null)
+      if (results != null && results.legacyLinks.isNotEmpty)
+        DeskMenu<String>(
+          '',
+          {for (final label in results.legacyLinks.keys) label: label},
+          (label) => openSource(results.legacyLinks[label]!),
+          placeholder: 'Trade',
+          tip: context.tr(
+            'Открыть сочетание в Trade',
+            'Open combination in Trade',
+          ),
+        )
+      else if (link != null)
         DeskButton(
           const Icon(Icons.open_in_new, size: 18, color: _muted),
           () => openSource(link),

@@ -84,7 +84,7 @@ final class ItemParser {
           // A colon may be part of an item name, e.g. a reliquary key.
           final key = _label(s)?.key;
           return isHeader(s) ||
-              fieldLabels.containsKey(key) ||
+              fieldForKey(key) != null ||
               classLabels.contains(key) ||
               rarityLabels.contains(key);
         })) {
@@ -200,6 +200,7 @@ final class _Body {
 
       final flag = flags[keyOf(line)];
       final field = _label(line);
+      final type = fieldForKey(field?.key);
       final span = field == null && flag == null
           ? markedStatLength(block, i - 1)
           : 0;
@@ -210,12 +211,9 @@ final class _Body {
         i = start + span;
         modifiers.add(parseModifier(null, block.sublist(start, i)));
       } else if (hasMarker(line) &&
-          (field == null ||
-              !fieldLabels.containsKey(field.key) &&
-                  !line.endsWith('(augmented)'))) {
+          (field == null || type == null && !line.endsWith('(augmented)'))) {
         modifiers.add(parseModifier(null, [line]));
       } else if (field != null) {
-        final type = fieldLabels[field.key] ?? Field.other;
         var value = field.text;
         if (type == Field.requirements && value.isEmpty) {
           value = block.skip(i).join(', ');
@@ -225,7 +223,7 @@ final class _Body {
             ? value.replaceAll(RegExp(r'[ ,.](?=\d{3}(?:\D|$))'), '')
             : value;
         properties.add((
-          field: type,
+          field: type ?? Field.other,
           label: field.label,
           text: value,
           values: List<num>.unmodifiable(

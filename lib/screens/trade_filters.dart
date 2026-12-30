@@ -680,8 +680,8 @@ class ItemFilters extends StatelessWidget {
             Expanded(
               child: Tooltip(
                 message: context.tr(
-                  'Выбери все виды Наследий для точного числа дубликатов',
-                  'Select every legacy type to match the duplicate count',
+                  'Выбери все виды Наследий для поиска с тем же числом дубликатов. Копии могут распределяться по-разному.',
+                  'Select all legacy types to match the duplicate count in any distribution.',
                 ),
                 child: Text(
                   context.tr(

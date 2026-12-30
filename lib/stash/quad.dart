@@ -50,18 +50,59 @@ final _outsideSockets = [
         for (var c = 0; c < 3; c++) (14 * y + x) * 3 + c,
 ];
 
-double _contrastScore(Uint8List a, Uint8List b, {bool socketed = false}) {
+// Centre each colour channel separately. A red overlay adds a constant
+// to one channel, while dimming scales the entire image.
+double _colourContrast(Uint8List a, Uint8List b, {bool maskCorners = false}) {
+  final n = (maskCorners ? _favourPixels.length : a.length) ~/ 3;
+  var aa = 0, bb = 0, ab = 0;
+  for (var c = 0; c < 3; c++) {
+    var sumA = 0, sumB = 0;
+    for (var j = 0; j < n; j++) {
+      final i = (maskCorners ? _favourPixels[j * 3] : j * 3) + c;
+      final x = a[i], y = b[i];
+      sumA += x;
+      sumB += y;
+      aa += x * x;
+      bb += y * y;
+      ab += x * y;
+    }
+    aa -= sumA * sumA ~/ n;
+    bb -= sumB * sumB ~/ n;
+    ab -= sumA * sumB ~/ n;
+  }
+  if (aa < n * 48 || bb < n * 48) return 0;
+  return ab / math.sqrt(aa * bb);
+}
+
+double _contrastScore(
+  Uint8List a,
+  Uint8List b, {
+  bool socketed = false,
+  bool dimmed = false,
+  bool maskCorners = false,
+}) {
   var sumA = 0, sumB = 0, aa = 0, bb = 0, ab = 0;
-  final n = socketed ? _outsideSockets.length : a.length;
+  final indices = socketed
+      ? _outsideSockets
+      : maskCorners
+      ? _favourPixels
+      : null;
+  final step = dimmed ? 3 : 1;
+  final n = (indices?.length ?? a.length) ~/ step;
   for (var j = 0; j < n; j++) {
-    final i = socketed ? _outsideSockets[j] : j;
-    final x = a[i], y = b[i];
+    final i = indices?[j * step] ?? j * step;
+    // On grey Ritual offers the green channel is least affected by the
+    // blue/red cell backing. Compare it to the reference icon's luminance.
+    final x = dimmed ? a[i + 1] : a[i];
+    final y = dimmed ? (b[i] + 2 * b[i + 1] + b[i + 2]) ~/ 4 : b[i];
     sumA += x;
     sumB += y;
     aa += x * x;
     bb += y * y;
     ab += x * y;
   }
+  // Don't amplify near-flat cell noise into a confident silhouette.
+  if (dimmed && aa * n - sumA * sumA < 16 * n * n) return 0;
   final energy = (aa * n - sumA * sumA) * (bb * n - sumB * sumB);
   if (energy <= 0) return 0;
   final correlation = (ab * n - sumA * sumB) / math.sqrt(energy);
@@ -228,8 +269,19 @@ class QuadIndex {
           false,
           centered: shape != size,
         );
+        final raw = board.sample(
+          col,
+          row,
+          shape,
+          false,
+          centered: shape != size,
+          raw: true,
+        );
         for (final icon in _offerIcons[shape] ?? const <_Template>[]) {
-          final score = similarity(pixels, icon.pixels);
+          final score = math.max(
+            similarity(pixels, icon.pixels),
+            _colourContrast(raw, icon.pixels),
+          );
           if (score < reviewThreshold) continue;
           scores[icon] = score;
           best = math.max(best, score);
@@ -346,6 +398,78 @@ class QuadIndex {
     return (score: best, choices: choices, size: size);
   }
 
+  // Unaffordable favours lose colour, and a red overlay can even change
+  // the best RGB match. Compare all fitting shapes before consuming cells.
+  // Include ordinary bases so a shared silhouette cannot win as a unique.
+  _Match? _contrastOffer(_Board board, int x, int y, _Match? bronze) {
+    _Template? winner;
+    _Size size = (1, 1);
+    var best = 0.0, second = 0.0;
+    final rivals = <(_Template, double, _Size)>[];
+    for (final entry in _groups.entries) {
+      final (shape, mask) = entry.key;
+      if (mask || !board.fits(x, y, shape)) continue;
+      final image = board.sample(x, y, shape, false, raw: true);
+      for (final item in entry.value) {
+        final score = _contrastScore(
+          image,
+          item.pixels,
+          dimmed: true,
+          maskCorners: shape == (1, 1),
+        );
+        if (score < .80) continue;
+        rivals.add((item, score, shape));
+        if (score > best) {
+          second = best;
+          best = score;
+          winner = item;
+          size = shape;
+        } else if (score > second) {
+          second = score;
+        }
+      }
+    }
+    final leader = winner;
+    if (leader == null || leader.base || best < .86) return null;
+    final confirmed =
+        leader.unique &&
+        bronze != null &&
+        bronze.size == size &&
+        bronze.choices.any((e) => e.id == leader.id);
+    if (board.layout.tab == StashTab.vendor && !confirmed) return null;
+    final marked =
+        confirmed || leader.unique && board.dimmedCorners(x, y, size);
+    if (!marked && best < .91) {
+      if (size != (1, 1) || best < .90 || best - second < .08) return null;
+      final image = board.sample(x, y, size, false, raw: true);
+      if (_colourContrast(image, leader.pixels, maskCorners: true) < .86) {
+        return null;
+      }
+    }
+    if (best - second < (marked ? .03 : .04)) {
+      // Some omens share an outline. Use colour detail only among the
+      // close matches for that same silhouette and footprint.
+      if (size != (1, 1) || board.layout.tab == StashTab.vendor) return null;
+      final image = board.sample(x, y, size, false, raw: true);
+      final colours = <(_Template, double)>[];
+      for (final (item, score, shape) in rivals) {
+        if (best - score >= .04) continue;
+        if (shape != size || item.base) return null;
+        colours.add((
+          item,
+          _colourContrast(image, item.pixels, maskCorners: true),
+        ));
+      }
+      colours.sort((a, b) => b.$2.compareTo(a.$2));
+      final (item, score) = colours.first;
+      if (score < (item == leader ? .86 : .91) || score - colours[1].$2 < .04) {
+        return null;
+      }
+      return (size: size, choices: [item], score: score);
+    }
+    return (size: size, choices: [leader], score: best);
+  }
+
   StashRead? read(StashFrame frame, {QuadLayout? layout}) {
     if (!frame.valid) return null;
     layout ??= QuadLayout.detect(frame);
@@ -359,7 +483,16 @@ class QuadIndex {
       if (!board.occupied[i]) continue;
       final x = i % layout.cells, y = i ~/ layout.cells;
       final marked = layout.tab.offers ? _markedOffer(board, x, y) : null;
-      if (marked != null && marked.score < .82) {
+      var match = marked;
+      if ((layout.tab == StashTab.favours || marked != null) &&
+          (marked == null ||
+              marked.score < .93 ||
+              marked.choices.length != 1)) {
+        match = _contrastOffer(board, x, y, marked) ?? marked;
+      }
+      match ??= _match(board, x, y);
+      if (match == null) continue;
+      if (marked != null && match.score < .82) {
         board.consume(x, y, marked.size);
         pending.add((
           slot: i,
@@ -370,8 +503,7 @@ class QuadIndex {
         ));
         continue;
       }
-      var match = marked ?? _match(board, x, y);
-      if (match == null) continue;
+
       // Vendor stock includes ordinary equipment and waystones. Never
       // promote a mixed base/currency match to a unique or a review row.
       if (layout.tab == StashTab.vendor &&
@@ -421,7 +553,8 @@ class QuadIndex {
           ? 1
           : board.quantity(x, y, tier) ??
                 (layout.tab == StashTab.favours
-                    ? board.quantity(x, y, tier, gain: 2)
+                    ? board.quantity(x, y, tier, gain: 2) ??
+                          board.quantity(x, y, tier, gain: 4)
                     : null);
       final choices = {
         for (final m in match.choices)
@@ -649,8 +782,8 @@ class _Board {
         final p = frame.bgra;
         final b = p[k], g = p[k + 1], r = p[k + 2];
         if (dim
-            ? g > 20 && (g - r).abs() < 9 && (g - b).abs() < 11
-            : r > 68 && r > g * 1.4 && g > 22 && b < g) {
+            ? g > 9 && r >= g - 8 && (g - b).abs() < 11
+            : r > 30 && r > g * 1.4 && g > 10 && b < g * .8) {
           hits++;
         }
       }
@@ -705,7 +838,16 @@ class _Board {
       for (var x = 2; x < 27; x += 3) {
         final k = _offset(QuadLayout.left(col) + x, QuadLayout.top(row) + y),
             p = frame.bgra;
-        if (p[k] > 17 || p[k + 1] > 20 || p[k + 2] > 22) n++;
+        final b = p[k], g = p[k + 1], r = p[k + 2];
+        // Dim blue/red backing is still visible in the empty corners of
+        // narrow items. Black grid cells have little chromatic contrast.
+        if (b > 17 ||
+            g > 20 ||
+            r > 22 ||
+            (layout.tab.offers &&
+                (b >= 9 && b > g + 5 || r >= 13 && r > g + 8))) {
+          n++;
+        }
       }
     }
     return n >= 18;
@@ -736,6 +878,7 @@ class _Board {
     _Size size,
     bool mask, {
     bool centered = false,
+    bool raw = false,
   }) => _sample((x, y, c) {
     final px = col * 28 + (centered ? 14 : 0) + (x + .5) * 28 * size.$1 / 32;
     final py = row * 28 + (y + .5) * 28 * size.$2 / 32;
@@ -747,6 +890,7 @@ class _Board {
         ? frame.bgra[4 * (sy.floor() * frame.width + sx.floor()) + 2 - c]
         : frame.channel(sx - .5, sy - .5, c);
     final v = read(c);
+    if (raw) return v;
     final green = c == 1 ? v : read(1);
     if (green < 16 && v > green + 12) {
       return math.max(0, v - (c == 0 ? 42 : 25));

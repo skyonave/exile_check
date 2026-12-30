@@ -40,8 +40,19 @@ class MarketError implements Exception {
     }
     try {
       final data = object(jsonDecode(utf8.decode(bytes)));
-      if (object(data['error'])['message'] == 'Unknown item base type') {
+      final message = object(data['error'])['message'];
+      if (message == 'Unknown item base type') {
         return unknownBase;
+      }
+      if (message is String &&
+          (message.startsWith('Запрос слишком сложный.') ||
+              message.startsWith('Query is too complex.') ||
+              message.startsWith('Query too complex.'))) {
+        return const MarketError(
+          'Запрос слишком сложный для Trade. Сними часть фильтров.',
+          400,
+          'Trade query is too complex. Remove some filters.',
+        );
       }
     } on FormatException {
       return fallback;

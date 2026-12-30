@@ -41,7 +41,17 @@ const unusablePrefixes = [
   'you cannot equip this',
 ];
 
-const fieldLabels = {
+// Catalysts add the affected modifier family to the property name. Keep
+// the original label for display and use the same field for Trade results.
+final _catalystQuality = RegExp(r'^(?:quality|качество)\s*\([^)]+\)$');
+
+Field? fieldForKey(String? key) {
+  if (key == null) return null;
+  return _fieldLabels[key] ??
+      (_catalystQuality.hasMatch(key) ? Field.quality : null);
+}
+
+const _fieldLabels = {
   'item level': Field.itemLevel,
   'уровень предмета': Field.itemLevel,
   'requires': Field.requirements,

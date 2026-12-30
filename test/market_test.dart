@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'dart:io';
 import 'package:exile_check/catalog/item_catalog.dart';
@@ -560,6 +561,117 @@ void main() {
       }
     },
   );
+  test('jewellery quality is a removable Trade minimum in both locales', () async {
+    for (final (header, label, quality) in [
+      (
+        'Класс предмета: Кольца\nРедкость: Редкий\nГипнотический кастет\nРадужное кольцо',
+        'Качество (свойства урона хаосом)',
+        40,
+      ),
+      (
+        'Класс предмета: Амулеты\nРедкость: Редкий\nРунное сердце\nЛунный амулет',
+        'Качество (свойства урона от холода)',
+        20,
+      ),
+      (
+        'Item Class: Amulets\nRarity: Unique\nAstramentis\nStellar Amulet',
+        'Quality (Attribute Modifiers)',
+        16,
+      ),
+      ('Item Class: Belts\nRarity: Rare\nTest\nLeather Belt', 'Quality', 9),
+    ]) {
+      final check = parse(
+        '$header\n--------\n$label: +$quality% (augmented)\n--------\nItem Level: 80',
+      );
+      expect(check.item.quality, quality);
+      final filters = Criterion.from(check.item);
+      final filter = filters.singleWhere((f) => f.id == 'quality');
+      expect(filter.label, label);
+      expect(filter.enabled, isTrue);
+      expect(filter.section, FilterSection.base);
+      var sent = false;
+      final trade = Trade(
+        cache((uri, {body, etag}) async {
+          sent = true;
+          expect(
+            body!['query']['filters']['type_filters']['filters']['quality'],
+            {'min': quality},
+          );
+          return const Reply({'id': 'test', 'total': 0, 'result': []});
+        }),
+      );
+      await trade.search(check, 'Standard', [filter]);
+      expect(sent, isTrue);
+      filter.enabled = false;
+      final query = buildQuery(
+        check.item,
+        check.item.baseType!,
+        filters,
+        null,
+      )['query'];
+      expect(
+        query['filters']['type_filters']['filters'],
+        isNot(contains('quality')),
+      );
+    }
+  });
+
+  test(
+    'catalyst quality stays separate from maximum quality and boosted rolls',
+    () {
+      final item = parse('''Класс предмета: Кольца
+Редкость: Редкий
+Нежелающая кайма
+Кольцо с аметистом
+--------
+Качество (свойства урона хаосом): +40% (augmented)
+--------
+Уровень предмета: 80
+--------
+{ Собственное свойство — Хаос, Сопротивление — 40% увеличение }
++10(7-13)% к сопротивлению хаосу
+--------
+{ Расколотое Ремесленное Префикс "Повелевающая" (Уровень: 1) }
++20% к максимальному качеству — Неизменяемое значение
+{ Очернённое Префикс "Пагубная" (Уровень: 2) — Урон, Хаос — 40% увеличение }
+33(29-34)% увеличение урона хаосом''').item;
+      final filters = Criterion.from(item);
+      final cap = filters.singleWhere(
+        (f) => f.label.contains('к максимальному качеству'),
+      );
+      expect(cap.enabled, isFalse);
+      expect(cap.value, 20);
+      final damage = filters.singleWhere(
+        (f) => f.label.contains('увеличение урона хаосом'),
+      );
+      expect(damage.value, 33);
+      expect(filters.singleWhere((f) => f.id == 'quality').range, {'min': 40});
+      expect(
+        filters.singleWhere((f) => f.mod?.kind == AffixKind.implicit).value,
+        10,
+      );
+    },
+  );
+
+  test('catalyst labels in listings use the displayed quality', () {
+    for (final name in [
+      '[Quality|Качество] (свойства защиты)',
+      'Quality (Life Modifiers)',
+    ]) {
+      final lot = Listing(1, 'chaos', 'Seller', null, {
+        'properties': [
+          {
+            'name': name,
+            'values': [
+              ['+18%', 1],
+            ],
+          },
+        ],
+      });
+      expect(lot.displayed['quality'], 18);
+    }
+  });
+
   test('trade comparison uses displayed values with current quality', () {
     const lot = Listing(1, 'chaos', 'Seller', null, {
       'extended': {'ev': 293, 'dps': 165.38},
@@ -714,6 +826,20 @@ void main() {
       );
       expect(error, same(MarketError.unknownBase));
       expect(error.status, 400);
+      for (final message in [
+        'Запрос слишком сложный.',
+        'Query is too complex.',
+      ]) {
+        final complex = await MarketError.tradeRejection(
+          Stream.value(
+            utf8.encode('{"error":{"code":2,"message":"$message private"}}'),
+          ),
+        );
+        expect(complex.status, 400);
+        expect(complex.message, contains('слишком сложный'));
+        expect(complex.english, contains('too complex'));
+        expect(complex.message, isNot(contains('private')));
+      }
       for (final body in [
         '<html>private',
         '{"error":{"message":"private"}}',
@@ -1627,19 +1753,12 @@ Grants 12(10-15)% increased Speed""").item;
   );
 
   test(
-    'Mageblood counts distinct legacy IDs, retaining the per-duplicate roll and both implicits',
+    'Mageblood sends copy minima without enumerating unrelated legacy IDs',
     () {
       final item = fixture('mageblood').item;
       final index = StatIndex([
-        for (var i = 1; i <= 14; i++)
-          {
-            'id': 'explicit.stat_264262054|$i',
-            'text': switch (i) {
-              5 => 'Наследие - Золото',
-              8 => 'Наследие - Ртуть',
-              _ => 'Наследие - вариант $i',
-            },
-          },
+        {'id': 'explicit.stat_264262054|5', 'text': 'Наследие - Золото'},
+        {'id': 'explicit.stat_264262054|8', 'text': 'Наследие - Ртуть'},
         {
           'id': 'implicit.stat_1416292992',
           'text': 'Имеет # ячейку для оберегов',
@@ -1661,10 +1780,14 @@ Grants 12(10-15)% increased Speed""").item;
       for (final f in filters) {
         f.enabled = f.line != null;
       }
-      List groups() =>
-          buildQuery(item, item.baseType!, filters, index)['query']['stats']
-              as List;
-      final stats = groups();
+      List<List> groups() => [
+        for (final selected in legacySearches(
+          filters.where((f) => f.enabled).toList(),
+        ))
+          buildQuery(item, item.baseType!, selected, index)['query']['stats']
+              as List,
+      ];
+      final stats = groups().first;
       expect(stats[0]['filters'], [
         {
           'id': 'implicit.stat_462041840',
@@ -1674,18 +1797,182 @@ Grants 12(10-15)% increased Speed""").item;
           'id': 'implicit.stat_1416292992',
           'value': {'min': 2},
         },
-        {'id': 'explicit.stat_264262054|5'},
+        {
+          'id': 'explicit.stat_264262054|5',
+          'value': {'min': 3},
+        },
         {'id': 'explicit.stat_264262054|8'},
         {
           'id': 'explicit.stat_3874491706',
           'value': {'min': 48},
         },
       ]);
-      expect(stats[1]['type'], 'count');
-      expect(stats[1]['value'], {'min': 2, 'max': 2});
-      expect(stats[1]['filters'], hasLength(14));
+      expect(stats, hasLength(1));
+      for (final f in filters) {
+        f.enabled = f.legacy || f.legacyEffect;
+      }
+      expect(
+        groups().first.single['filters'],
+        (stats.single['filters'] as List).skip(2),
+      );
       types.last.enabled = false;
-      expect(groups(), hasLength(1));
+      expect(groups().single.single['filters'], [
+        {'id': 'explicit.stat_264262054|5'},
+        {
+          'id': 'explicit.stat_3874491706',
+          'value': {'min': 48},
+        },
+      ]);
+    },
+  );
+  test(
+    'English Mageblood accepts every distribution of the same legacy types',
+    () {
+      final index = StatIndex([
+        {'id': 'explicit.stat_264262054|5', 'text': 'Legacy of Gold'},
+        {'id': 'explicit.stat_264262054|8', 'text': 'Legacy of Quicksilver'},
+      ]);
+      for (final gold in [2, 3, 4]) {
+        final mods = List.generate(
+          4,
+          (i) =>
+              '{ Unique Modifier }\nLegacy of ${i < gold ? "Gold" : "Quicksilver"} — Unscalable Value',
+        );
+        final item = parse(
+          'Item Class: Belts\nRarity: Unique\nMageblood\nUtility Belt\n--------\n${mods.join("\n")}',
+        ).item;
+        final filters = Criterion.from(
+          item,
+        ).where((f) => f.legacy).map((f) => f.selectedCopy()).toList();
+        final distributions = <List<int>>[];
+        for (final selection in legacySearches(filters)) {
+          final stats =
+              buildQuery(
+                    item,
+                    item.baseType!,
+                    selection,
+                    index,
+                  )['query']['stats']
+                  as List;
+          final conditions = rows(stats.single['filters']);
+          expect(conditions.map((e) => e['id']), [
+            'explicit.stat_264262054|5',
+            if (gold < 4) 'explicit.stat_264262054|8',
+          ]);
+          distributions.add([
+            for (final c in conditions) object(c['value'])['min'] as int? ?? 1,
+          ]);
+        }
+        expect(
+          distributions,
+          gold == 4
+              ? [
+                  [4],
+                ]
+              : [
+                  [3, 1],
+                  [2, 2],
+                  [1, 3],
+                ],
+        );
+      }
+    },
+  );
+  test(
+    'Mageblood merges disjoint Trade results, shares ten slots and pages on demand',
+    () async {
+      final check = fixture('mageblood');
+      final filters = Criterion.from(check.item);
+      for (final f in filters) {
+        f.enabled = f.legacy || f.legacyEffect;
+      }
+      final requests = <List<int>>[];
+      final batches = <int>[];
+      final trade = Trade(
+        cache((url, {body, etag}) async {
+          if (url.path.endsWith('/stats')) {
+            return const Reply({
+              'result': [
+                {
+                  'entries': [
+                    {
+                      'id': 'explicit.stat_264262054|5',
+                      'text': 'Наследие - Золото',
+                    },
+                    {
+                      'id': 'explicit.stat_264262054|8',
+                      'text': 'Наследие - Ртуть',
+                    },
+                    {
+                      'id': 'explicit.stat_3874491706',
+                      'text':
+                          '#% усиление эффекта всех Наследий волшебника за каждый имеющийся у вас дубликат Наследий волшебника',
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (body != null) {
+            final conditions = rows(body['query']['stats'].single['filters']);
+            requests.add([
+              for (final c in conditions)
+                object(c['value'])['min'] as int? ?? 1,
+            ]);
+            final id = requests.length;
+            time = time.add(const Duration(seconds: 3));
+            return Reply({
+              'id': 'q$id',
+              'total': 5,
+              'result': List.generate(5, (i) => '${id}_$i'),
+            });
+          }
+          final ids = url.pathSegments.last.split(',');
+          batches.add(ids.length);
+          expect(
+            ids.every((id) => url.queryParameters['query'] == 'q${id[0]}'),
+            isTrue,
+          );
+          return Reply({
+            'result': [
+              for (final id in ids)
+                {
+                  'id': id,
+                  'item': {'name': id},
+                  'listing': {
+                    'price': {'currency': 'divine', 'amount': 10},
+                  },
+                },
+            ],
+          });
+        }),
+      );
+      final result = await trade.search(check, 'Standard', filters);
+      expect(requests, [
+        [3, 1, 48],
+        [2, 2, 48],
+        [1, 3, 48],
+      ]);
+      expect(batches, [4, 3, 3]);
+      expect(result.total, 15);
+      expect(result.lots, hasLength(10));
+      expect(result.legacyLinks, hasLength(3));
+      expect(
+        result.legacyLinks['Золото ×2 · Ртуть ×2']!.pathSegments.last,
+        'q2',
+      );
+      expect(await trade.search(check, 'Standard', filters), same(result));
+      expect(requests, hasLength(3));
+      final pages = result.more!;
+      for (var i = 0; i < 3; i++) {
+        await pages.next();
+      }
+      expect(pages.available, isFalse);
+      expect({
+        ...result.lots.map((l) => l.title),
+        ...pages.extra.map((l) => l.title),
+      }, hasLength(15));
+      expect(result.average(null)?.count, 10);
     },
   );
   test(

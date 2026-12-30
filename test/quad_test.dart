@@ -239,6 +239,128 @@ void main() {
       expect(review.pending.first.slot, 0);
     },
   );
+  test(
+    'dim Ritual artwork needs a clear silhouette and cannot override a base',
+    () {
+      final frame = _frame(step: 56);
+      const ritual = QuadLayout(0, 0, tab: StashTab.favours);
+      const vendor = QuadLayout(0, 0, tab: StashTab.vendor);
+      // Two equal halves, rendered at half brightness on the Ritual grid.
+      final icon = _icon(64, 64, 64);
+      for (var y = 0; y < 32; y++) {
+        for (var x = 16; x < 32; x++) {
+          final k = (32 * y + x) * 4;
+          icon.fillRange(k, k + 3, 128);
+        }
+      }
+      _place(frame, 0, 0, 2, 2, _icon(32, 32, 32));
+      _place(frame, 2, 0, 2, 2, _icon(64, 64, 64));
+      final index = QuadIndex()..add('belt', icon, 2, 1, unique: true);
+      final read = index.read(frame, layout: ritual)!;
+      expect(read.counts, {'belt': 1});
+      expect(read.pending, isEmpty);
+      expect(index.read(frame, layout: vendor)!.counts, isEmpty);
+
+      index.add('second belt', icon, 2, 1, unique: true);
+      final tie = index.read(frame, layout: ritual)!;
+      expect(tie.counts, isEmpty);
+      expect(
+        tie.pending.single.candidates,
+        unorderedEquals(['belt', 'second belt']),
+      );
+      index.add('ordinary', icon, 2, 1, base: true);
+      expect(index.read(frame, layout: ritual)!.counts, isEmpty);
+    },
+  );
+
+  test('a small detail separates similar grey Ritual rewards', () {
+    final frame = _frame(step: 56);
+    final icon = _icon(64, 64, 64);
+    for (var y = 0; y < 32; y++) {
+      for (var x = 16; x < 32; x++) {
+        final k = (32 * y + x) * 4;
+        icon.fillRange(k, k + 3, 128);
+      }
+    }
+    final similar = Uint8List.fromList(icon);
+    for (var y = 10; y < 18; y++) {
+      for (var x = 8; x < 14; x++) {
+        final k = (32 * y + x) * 4;
+        similar.fillRange(k, k + 3, 128);
+      }
+    }
+    final index = QuadIndex()
+      ..add('similar', similar, 1, 1, single: true)
+      ..add('exact', icon, 1, 1, single: true);
+    _place(frame, 0, 0, 1, 2, _icon(32, 32, 32));
+    _place(frame, 1, 0, 1, 2, _icon(64, 64, 64));
+    const ritual = QuadLayout(0, 0, tab: StashTab.favours);
+    expect(index.read(frame, layout: ritual)!.counts, {'exact': 1});
+    index.add('same artwork', icon, 1, 1, single: true);
+    expect(index.read(frame, layout: ritual)!.pending, hasLength(1));
+  });
+
+  test('red and dim Ritual offers keep their identities and footprints', () {
+    const ritual = QuadLayout(0, 0, tab: StashTab.favours);
+    final sword = _icon(0, 0, 0);
+    final omen = _icon(0, 0, 0);
+    for (var y = 0; y < 32; y++) {
+      for (var x = 0; x < 32; x++) {
+        final k = (32 * y + x) * 4;
+        if ((x + y - 31).abs() <= 4) sword.fillRange(k, k + 3, 160);
+        if (x >= 16) omen.fillRange(k, k + 3, 120);
+      }
+    }
+    final index = QuadIndex()
+      ..add('sword', sword, 2, 3, unique: true)
+      ..add('omen', omen, 1, 1, single: true);
+    for (final gain in [1.0, .4, .2]) {
+      for (final red in [0, 80]) {
+        final frame = _frame(step: 56);
+        void draw(Uint8List icon, int top, int width, int height) {
+          for (var y = 0; y < height; y++) {
+            for (var x = 0; x < width; x++) {
+              final k = 4 * ((135 + top + y) * _width + 18 + x);
+              final i = 4 * ((y * 32 ~/ height) * 32 + x * 32 ~/ width);
+              final value = (icon[i] * gain).round();
+              // Only the backing is visible in two corners of the sword.
+              frame.bgra[k] = value == 0 ? 11 : value;
+              frame.bgra[k + 1] = value;
+              frame.bgra[k + 2] = value + red;
+            }
+          }
+        }
+
+        draw(sword, 0, 112, 168);
+        draw(omen, 168, 56, 56);
+        final read = index.read(frame, layout: ritual)!;
+        expect(read.counts, {'sword': 1, 'omen': 1}, reason: '$gain / $red');
+        expect(read.pending, isEmpty);
+        expect(read.positions['sword']!.single, (slot: 0, width: 2, height: 3));
+        expect(read.positions['omen']!.single.slot, 36);
+      }
+    }
+  });
+
+  test('a red tint cannot swap two omens with the same silhouette', () {
+    const ritual = QuadLayout(0, 0, tab: StashTab.favours);
+    final blue = _icon(0, 0, 0), red = _icon(0, 0, 0);
+    for (var y = 0; y < 32; y++) {
+      for (var x = 16; x < 32; x++) {
+        final k = (32 * y + x) * 4;
+        blue.setRange(k, k + 3, [20, 100, 180]);
+        red.setRange(k, k + 3, [180, 100, 20]);
+      }
+    }
+    final index = QuadIndex()
+      ..add('red', red, 1, 1, single: true)
+      ..add('blue', blue, 1, 1, single: true);
+    final frame = _frame(step: 56);
+    _place(frame, 0, 0, 1, 2, _icon(80, 0, 0));
+    _place(frame, 1, 0, 1, 2, _icon(85, 25, 45));
+    expect(index.read(frame, layout: ritual)!.counts, {'blue': 1});
+  });
+
   test('distinguishes empty regular and Quad grids', () async {
     final index = QuadIndex();
     expect(index.read(_frame(step: 56))!.counts, isEmpty);

@@ -59,6 +59,7 @@ class Criterion {
     caseSensitive: false,
   );
   static bool isLegacy(String text) => _legacyPattern.hasMatch(text);
+  String get legacyName => label.replaceFirst(_legacyPattern, '');
   static final _effectPattern = RegExp(
     r'дубликат Наследий|per duplicate Mage.s Legacy',
     caseSensitive: false,
@@ -362,6 +363,8 @@ class Criterion {
       Field.itemLevel: 'ilvl',
       Field.sockets: 'rune_sockets',
     };
+    final section = itemSection(item.itemClass);
+    final jewellery = const {'Rings', 'Amulets', 'Belts'}.contains(section);
     for (final p in item.properties) {
       if (p.field == Field.skill) {
         final line = parseModifier(null, [
@@ -399,14 +402,14 @@ class Criterion {
               Field.waystoneTier => 'map_filters',
               _ => 'equipment_filters',
             },
-          ),
+          )..enabled = jewellery && p.field == Field.quality && v > 0,
         );
       }
     }
     final tablet = item.isTablet;
     final uses = tablet ? _tabletUses(item) : null;
     if (uses != null) result.add(uses);
-    final jewel = itemSection(item.itemClass) == 'Jewels';
+    final jewel = section == 'Jewels';
     final megalomaniac =
         jewel &&
         unique &&
@@ -654,7 +657,6 @@ class StatIndex {
   final _local = <String>{};
   static const legacyPrefix = 'explicit.stat_264262054|';
   static const legacyEffectId = 'explicit.stat_3874491706';
-  final _legacyIds = <String>{};
   // Trade can list two stat IDs with the same label, even within one domain.
   static const _localFields = {
     'stat_53045048': Field.evasion,
@@ -678,7 +680,6 @@ class StatIndex {
       if (text.contains('\n') || equivalentStats.containsKey(id)) {
         _equivalentLabels[id] = text;
       }
-      if (id.startsWith(legacyPrefix)) _legacyIds.add(id);
       if (tradeLocalSuffix.hasMatch(text)) _local.add(id);
       final key = _normal(text.replaceFirst(tradeLocalSuffix, ''));
       (_byTemplate[key] ??= {}).add(id);
@@ -1064,28 +1065,6 @@ Json buildQuery(
       (stats[id] ??= []).add(values);
     }
   }
-  // Repeated flags are boolean in Trade. Count distinct variants, so e.g.
-  // 3+1 and 2+2 both have two duplicates. A partial selection stays open.
-  final selected = stats.keys
-      .where((id) => index?._legacyIds.contains(id) == true)
-      .length;
-  final variants = item.modifiers
-      .expand((m) => m.lines)
-      .where((l) => Criterion.isLegacy(l.text))
-      .map((l) => _normal(l.text))
-      .toList();
-  final exactLegacies =
-      selected > 0 &&
-      selected < 4 &&
-      variants.length == 4 &&
-      variants.toSet().length == selected;
-  if (exactLegacies && index!._legacyIds.length < 14) {
-    throw const MarketError(
-      'Неполный список Наследий Trade',
-      null,
-      'Incomplete Trade legacy list',
-    );
-  }
   final name = uniqueName ?? (item.needsUniqueChoice ? null : item.title);
   if (item.rarity == Rarity.unique && (name == null || name.trim().isEmpty)) {
     throw const MarketError(
@@ -1116,14 +1095,6 @@ Json buildQuery(
               for (final id in e.value) _combinedStat(id, stats[e.key]!),
             ],
           },
-        if (exactLegacies)
-          {
-            'type': 'count',
-            'value': {'min': selected, 'max': selected},
-            'filters': [
-              for (final id in index!._legacyIds) {'id': id},
-            ],
-          },
       ],
       'filters': {
         for (final e in groups.entries) e.key: {'filters': e.value},
@@ -1131,6 +1102,47 @@ Json buildQuery(
     },
     'sort': {'price': 'asc'},
   };
+}
+
+// Each full Mageblood set fills four slots, but duplicate types can trade
+// places. Enumerate only those disjoint distributions, never the entire
+// legacy catalogue. Partial selections don't constrain the other slots.
+List<List<Criterion>> legacySearches(List<Criterion> selected) {
+  final legacies = selected.where((f) => f.legacy).toList();
+  if (legacies.isEmpty ||
+      legacies.length == 4 ||
+      legacies.fold<int>(0, (n, f) => n + f.copies) != 4) {
+    return [selected];
+  }
+  final counts = switch (legacies.length) {
+    1 => const [
+      [4],
+    ],
+    2 => const [
+      [3, 1],
+      [2, 2],
+      [1, 3],
+    ],
+    _ => const [
+      [2, 1, 1],
+      [1, 2, 1],
+      [1, 1, 2],
+    ],
+  };
+  return [
+    for (final distribution in counts)
+      [
+        for (final f in selected)
+          if (!f.legacy)
+            f
+          else
+            f.selectedCopy()
+              ..min = switch (distribution[legacies.indexOf(f)]) {
+                1 => '',
+                final n => '$n',
+              },
+      ],
+  ];
 }
 
 // Trade indexes the sum of equal stat IDs. An open end on a component
