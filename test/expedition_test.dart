@@ -9,6 +9,7 @@ import 'package:exile_check/expedition/scanner.dart';
 import 'package:exile_check/market/market_http.dart';
 import 'package:exile_check/market/ninja.dart';
 import 'package:exile_check/screens/settings_panel.dart';
+import 'package:exile_check/screens/report_bar.dart';
 import 'package:exile_check/screens/ui.dart';
 import 'package:exile_check/services/shortcut.dart';
 import 'package:exile_check/services/update_controller.dart';
@@ -637,6 +638,10 @@ void main() {
         ),
       );
       expect(find.text('Проверить'), findsOneWidget);
+      final report = tester.widget<ReportBar>(find.byType(ReportBar)).report();
+      expect(report.category, 'other');
+      expect(report.description, contains('expedition=off'));
+      expect(report.description, isNot(contains('Ctrl')));
       expect(scans, 0);
       await tester.tap(find.text('Ctrl+Space'));
       expect(rebinding, ShortcutTarget.menu);

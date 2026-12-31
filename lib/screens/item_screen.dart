@@ -14,6 +14,8 @@ import '../market/price_check.dart';
 import '../market/trade.dart';
 import '../parser/item.dart';
 import '../services/browser.dart';
+import '../services/bug_report.dart';
+import 'report_bar.dart';
 import '../services/update_controller.dart';
 import 'item_visuals.dart';
 import 'listings.dart';
@@ -38,7 +40,7 @@ class ItemScreen extends StatefulWidget {
     required this.market,
     this.artwork,
     this.uniqueArtwork,
-    this.refreshFailed = false,
+    this.copyFailed = false,
     this.currency = 'exalted',
     this.onCurrency,
     this.display = '',
@@ -60,7 +62,7 @@ class ItemScreen extends StatefulWidget {
   final UpdateController? updates;
   final Map<String, dynamic>? resume;
   final ValueChanged<bool>? onTradeOpen;
-  final bool refreshFailed;
+  final bool copyFailed;
   final String currency, display, hotkey;
   final VoidCallback? onBind, onChat;
   final ValueChanged<String>? onDisplay;
@@ -471,6 +473,60 @@ class ItemScreenState extends State<ItemScreen> {
     if (name == null || name == market.league) return;
     market.select(name);
     _leagueChanged();
+  }
+
+  static final _tradeStat = RegExp(r'^[a-z_]{1,24}\.stat_[0-9]{1,12}$');
+
+  BugReport _report() {
+    final check = widget.check;
+    if (widget.copyFailed || check == null) {
+      // A failed refresh leaves the previous item visible, not the failed one.
+      return BugReport(
+        'price',
+        'Price check: no current item',
+        error: widget.copyFailed
+            ? 'copy_failed'
+            : widget.error != null
+            ? 'parse_failed'
+            : null,
+      );
+    }
+    final item = check.item;
+    final trade = _busy || _error != null || _results != null;
+    final stats = _results?.statIds.where(_tradeStat.hasMatch).take(24);
+    final code = switch (_error) {
+      null => null,
+      UnknownStat() => 'unknown_stat',
+      AmbiguousPassive() => 'ambiguous_passive',
+      MarketError(status: final status?) => 'trade_$status',
+      _ => 'trade_failed',
+    };
+    return BugReport(
+      trade ? 'trade' : 'price',
+      [
+        'Price check',
+        'itemLocale=${item.english ? "en" : "ru"}',
+        'rarity=${item.rarity.name}',
+        if (check.match?.baseId case final id?) 'base=$id',
+        if (check.asset?.id case final id?) 'asset=$id',
+        if (tradeCategory(item) case final category?) 'type=$category',
+        if (item.itemLevel case final level?) 'ilvl=$level',
+        'modifiers=${item.modifiers.length}',
+        if (!check.ninjaOnly) ...[
+          'filters=$_count/${_visible.length}',
+          'exactBase=$_exactBase',
+          'identification=${_identification.name}',
+          'corruption=${_corruption.name}',
+        ],
+        if (_busy) 'searching',
+        if (_results case final results?) ...[
+          'total=${results.total}',
+          'loaded=${results.lots.length}',
+          if (stats != null && stats.isNotEmpty) 'stats=${stats.join(",")}',
+        ],
+      ].join('; '),
+      error: code,
+    );
   }
 
   Widget _header(double width) => Container(
@@ -1154,7 +1210,7 @@ class ItemScreenState extends State<ItemScreen> {
                     _header(editorWidth.toDouble()),
                     if (widget.updates case final updates?)
                       UpdateButton.banner(updates),
-                    if (widget.refreshFailed)
+                    if (widget.copyFailed && item != null)
                       Text(
                         context.tr(
                           'Копирование не удалось. Показан предыдущий предмет.',
@@ -1168,7 +1224,7 @@ class ItemScreenState extends State<ItemScreen> {
                     if (item == null)
                       Expanded(
                         child: Center(
-                          child: Padding(
+                          child: SingleChildScrollView(
                             padding: const EdgeInsets.all(24),
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
@@ -1217,6 +1273,14 @@ class ItemScreenState extends State<ItemScreen> {
                       ),
                     ] else
                       Expanded(child: _editor(item)),
+                    ReportBar(
+                      key: ValueKey((widget.check, widget.copyFailed)),
+                      report: _report,
+                      details: context.tr(
+                        'тип предмета, параметры поиска и результат проверки',
+                        'item type, search settings and price check status',
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1227,7 +1291,7 @@ class ItemScreenState extends State<ItemScreen> {
                 130.0,
                 _choosing
                     ? 428.0
-                    : 226.0 +
+                    : 258.0 +
                           _visible.fold<int>(0, (n, f) => n + f.parts.length) *
                               38,
               );

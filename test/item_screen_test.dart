@@ -14,6 +14,7 @@ import 'package:exile_check/market/price_check.dart';
 import 'package:exile_check/market/trade.dart';
 import 'package:exile_check/parser/item_parser.dart';
 import 'package:exile_check/screens/item_screen.dart';
+import 'package:exile_check/screens/report_bar.dart';
 import 'package:exile_check/screens/listings.dart';
 import 'package:exile_check/services/release_updates.dart';
 import 'package:exile_check/services/update_controller.dart';
@@ -104,6 +105,7 @@ class FakeMarket implements Market {
               receive: c.exchange ? 1 : null,
             ),
           ),
+          statIds: const {'explicit.stat_123', 'unrelated private text'},
         );
   }
 }
@@ -284,6 +286,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('a failed copy never reports the previous item', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ItemScreen(
+          check: sample('gloves'),
+          copyFailed: true,
+          market: market,
+          error: null,
+          onClose: () {},
+          onPaste: () {},
+          onDrag: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final bar = tester.widget<ReportBar>(find.byType(ReportBar));
+    expect(bar.report().error, 'copy_failed');
+    expect(bar.report().description, isNot(contains('rarity')));
+    await show(tester, null);
+    final empty = tester.widget<ReportBar>(find.byType(ReportBar));
+    expect(empty.report().error, 'parse_failed');
+  });
 
   testWidgets('waystone compares T15 and both bonuses on the first search', (
     tester,
@@ -539,6 +564,20 @@ void main() {
     await tester.tap(find.text('Найти · 2'));
     await tester.pumpAndSettle();
     expect(market.requests.last, ['ev 150', 'explicit 53']);
+    final report = tester.widget<ReportBar>(find.byType(ReportBar)).report();
+    expect(report.category, 'trade');
+    expect(report.description, contains('total=73'));
+    expect(report.description, contains('explicit.stat_123'));
+    expect(report.description, isNot(contains('unrelated private text')));
+    expect(report.description, contains('filters=2/'));
+    for (final sensitive in [
+      'Лавка',
+      'Пробный лот',
+      'здоровья',
+      'Класс предмета',
+    ]) {
+      expect(report.payload(false).toString(), isNot(contains(sensitive)));
+    }
 
     await tester.pumpAndSettle();
     final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/shortcut.dart';
+import '../services/bug_report.dart';
+import '../services/diagnostics.dart';
+import 'report_bar.dart';
 import '../services/update_controller.dart';
 import '../services/release_updates.dart';
 import '../expedition/expedition.dart';
@@ -493,15 +496,29 @@ class SettingsPanel extends StatelessWidget {
               },
             ),
           ),
-          Container(
-            height: 32,
-            color: const Color(0xff1d2027),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'poe.ninja    ·    $league',
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: _muted, fontSize: 13),
+          ReportBar(
+            caption: 'poe.ninja    ·    $league',
+            details: t(
+              'состояние сканеров, обновления и код последней ошибки сеанса',
+              'scanner and update status, plus the last error code of this session',
+            ),
+            report: () => BugReport(
+              updates.failed
+                  ? 'update'
+                  : expedition.enabled
+                  ? 'expedition'
+                  : 'other',
+              [
+                'Menu',
+                'expedition=${expedition.status.name}',
+                'ritual=$ritual',
+                'vendor=$vendor',
+                if (diagnostics.lastErrorCode case final code?)
+                  'lastError=$code',
+                if (updates.failed || updates.installing)
+                  'update=${updates.stage.name}',
+              ].join('; '),
+              error: updates.failed ? 'update_failed' : null,
             ),
           ),
         ],

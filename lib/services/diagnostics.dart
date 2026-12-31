@@ -12,6 +12,8 @@ class Diagnostics {
   Diagnostics(this.file);
   final File file;
   static const maxBytes = 64 * 1024;
+  String? _lastErrorCode;
+  String? get lastErrorCode => _lastErrorCode;
 
   void install() {
     FlutterError.onError = (details) {
@@ -26,6 +28,12 @@ class Diagnostics {
   }
 
   void error(String source, Object exception, StackTrace? stack) {
+    // Only the internal operation name and exception type, never log contents.
+    final code = '$source.${exception.runtimeType}';
+    _lastErrorCode =
+        RegExp(r'^[a-z-]{1,40}\.[A-Za-z0-9_]{1,64}$').hasMatch(code)
+        ? code
+        : null;
     // Exception messages can contain item text, commands or server responses.
     final frames = stack
         ?.toString()

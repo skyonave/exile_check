@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/market/ninja.dart';
 import 'package:exile_check/screens/stash_panel.dart';
+import 'package:exile_check/screens/report_bar.dart';
 import 'package:exile_check/screens/ui.dart';
 import 'package:exile_check/stash/digits.dart';
 import 'package:exile_check/stash/reader.dart';
@@ -535,6 +536,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('≈ 84'), findsOneWidget);
       expect(find.text('Уточнить ›'), findsOneWidget);
+      final scanReport = tester
+          .widget<ReportBar>(find.byType(ReportBar))
+          .report();
+      expect(scanReport.tab, 'currency');
+      expect(scanReport.description, contains('slots=49'));
+      expect(scanReport.description, isNot(contains('divine')));
       final mouse = await tester.createGesture(
         kind: ui.PointerDeviceKind.mouse,
       );
@@ -608,6 +615,12 @@ void main() {
       expect(find.text('≈ 86'), findsOneWidget);
       expect(find.textContaining('Вкладка не распознана'), findsOneWidget);
       expect(find.textContaining('Прошлый скан'), findsOneWidget);
+      final failedReport = tester
+          .widget<ReportBar>(find.byType(ReportBar))
+          .report();
+      expect(failedReport.error, 'tab');
+      expect(failedReport.tab, isNull);
+      expect(failedReport.description, isNot(contains('slots=')));
       expect(StashSnapshot.load(file)!.read.counts['divine'], 83);
       await scan();
       expect(find.text('Quad 24×24'), findsOneWidget);

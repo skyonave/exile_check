@@ -4,6 +4,8 @@ import '../catalog/trade_assets.dart';
 import '../market/ninja.dart';
 import '../parser/lexicon.dart' show keyOf;
 import '../services/diagnostics.dart';
+import '../services/bug_report.dart';
+import 'report_bar.dart';
 import '../stash/reader.dart';
 import '../stash/scanner.dart';
 import '../stash/summary.dart';
@@ -652,18 +654,41 @@ class _StashPanelState extends State<StashPanel> {
                     ),
             ),
           ],
-          Container(
-            height: 32,
-            color: const Color(0xff1d2027),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            alignment: Alignment.centerLeft,
-            child: Text(
-              _tab.grid
-                  ? 'poe.ninja   ·   ${widget.league}   ·   ${t("Уники без роллов", "Base unique prices")}'
-                  : 'poe.ninja    ·    ${widget.league}',
-              style: const TextStyle(color: _muted, fontSize: 13),
-              overflow: TextOverflow.ellipsis,
+          ReportBar(
+            key: ValueKey((_tab, snapshot, _error, _reading)),
+            caption: _tab.grid
+                ? 'poe.ninja   ·   ${widget.league}   ·   ${t("Уники без роллов", "Base unique prices")}'
+                : 'poe.ninja    ·    ${widget.league}',
+            details: t(
+              'тип вкладки, результат сканирования и номера пропущенных ячеек',
+              'tab type, scan status and skipped slot numbers',
             ),
+            report: () {
+              if (_error != null || _reading || snapshot == null) {
+                return BugReport(
+                  'stash',
+                  _reading ? 'Scan in progress' : 'No current scan',
+                  error: _error?.name,
+                );
+              }
+              return BugReport(
+                switch (_tab) {
+                  StashTab.favours => 'ritual',
+                  StashTab.vendor => 'vendor',
+                  _ => 'stash',
+                },
+                [
+                  _tab == _liveTab ? 'Live scan' : 'Saved scan',
+                  'types=${counts.length}',
+                  'pending=${pending.length}',
+                  if (pending.isNotEmpty)
+                    'slots=${pending.take(32).map((p) => p.slot).join(",")}',
+                  if (_pricing) 'pricing' else 'unpriced=$missing',
+                  if (stale) 'stale',
+                ].join('; '),
+                tab: _tab.name,
+              );
+            },
           ),
         ],
       ),

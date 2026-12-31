@@ -984,7 +984,7 @@ class _AppState extends State<App> with WindowListener {
       resume: _resume,
       layout: _layout,
       onTradeOpen: _resizeTrade,
-      refreshFailed: _copyFailed && _result != null,
+      copyFailed: _copyFailed,
       currency: _currency,
       display: _display,
       onDisplay: (v) {

@@ -10,6 +10,7 @@ void main() {
     final log = Diagnostics(file);
     file.writeAsStringSync('x' * Diagnostics.maxBytes);
     log.error('dart', FormatException('private'), StackTrace.current);
+    expect(log.lastErrorCode, 'dart.FormatException');
     expect(File('${file.path}.old').lengthSync(), Diagnostics.maxBytes);
     final text = file.readAsStringSync();
     expect(text, contains('FormatException'));
