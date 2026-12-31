@@ -104,8 +104,12 @@ class Expedition extends ChangeNotifier {
     final page = _page;
     if (page == null || _revision != id || _lastLeague != league()) return;
     _reportStatus = value;
+    if (_missedRows) return;
     bool current() =>
-        _revision == id && _reportStatus == value && _lastLeague == league();
+        !_missedRows &&
+        _revision == id &&
+        _reportStatus == value &&
+        _lastLeague == league();
     try {
       await showReport(
         page,
@@ -130,6 +134,7 @@ class Expedition extends ChangeNotifier {
   }) async {
     final data = recognition, crop = reportCrop;
     if (_page == null ||
+        _missedRows ||
         id != _revision ||
         data == null ||
         _reportStatus == 'sending' ||
@@ -238,8 +243,12 @@ class Expedition extends ChangeNotifier {
           _page != null &&
           !_missedRows) {
         _missedRows = true;
+        // Price labels can tolerate one missed frame. A stale clickable
+        // target over gameplay must disappear on the first miss.
+        unawaited(hideReport());
         return;
       }
+      final restoreButton = _missedRows;
       _missedRows = false;
       if (result == null || result.data.isEmpty) {
         _event(result == null ? 'waiting for game' : 'frame without rows');
@@ -251,7 +260,9 @@ class Expedition extends ChangeNotifier {
           _status(ExpeditionStatus.waiting);
         }
       } else if (result.data == 'same') {
-        if (_buttonFailed) unawaited(_button(_revision, _reportStatus));
+        if (restoreButton || _buttonFailed) {
+          unawaited(_button(_revision, _reportStatus));
+        }
       } else {
         final missing = result.data.startsWith('missing ');
         if (!missing && status == ExpeditionStatus.noOcr) {

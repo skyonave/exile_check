@@ -108,6 +108,49 @@ std::vector<Line> lines(const Frame& f, int edge) {
   return result;
 }
 
+// A gold floor or a portal can supply both a parchment edge and dark patches.
+// In the book the text sits just above a long horizontal separator. Check
+// the layout before OCR, including when no language pack is installed.
+bool hasRewardLayout(const Frame& f, int edge, const std::vector<Line>& rows) {
+  const int h = f.height;
+  if (edge < 32 * h / 100 || edge >= f.width || rows.empty()) return false;
+  const int required = rows.size() == 1 ? 1 : 2;
+  int confirmed = 0, last = -h;
+  for (const auto& row : rows) {
+    // Sample the label for distinct ink strokes separated by light paper.
+    bool label = false;
+    for (int y = row.top; y <= row.bottom && !label; ++y) {
+      int strokes = 0;
+      bool dark = false;
+      for (int dx = h / 220; dx < h / 6; ++dx) {
+        const auto p = f.at(edge - dx, y);
+        if (paper(p)) dark = false;
+        if (!dark && ink(p)) {
+          dark = true;
+          if (++strokes >= 10) { label = true; break; }
+        }
+      }
+    }
+    if (!label) continue;
+    const int center = (row.top + row.bottom) / 2;
+    const int end = std::min(f.height, center + h / 36);
+    for (int y = center + h / 125; y < end; ++y) {
+      if (y - last < h / 36) continue;  // Don't count one rule twice.
+      int contrast = 0;
+      for (int i = 1; i <= 32; ++i) {
+        const int x = edge - i * h / 100;
+        const auto above = f.at(x, y - h / 125);
+        if (paper(above) && above.rgbGreen > f.at(x, y).rgbGreen + 42) ++contrast;
+      }
+      if (contrast < 20) continue;
+      if (++confirmed >= required) return true;
+      last = y;
+      break;
+    }
+  }
+  return false;
+}
+
 constexpr int kPitch = 88;
 std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
                        uint32_t previous) {
@@ -377,7 +420,7 @@ extern "C" __declspec(dllexport) int ExileScanBook(
     const int edge = pageEdge(frame);
     if (!edge) return 0;
     const auto rows = lines(frame, edge);
-    if (rows.empty()) return 0;
+    if (!hasRewardLayout(frame, edge, rows)) return 0;
     auto text = recognize(frame, edge, rows, previous);
     if (game != GetForegroundWindow() || text.empty()) return 0;
     if (!crop && text.rfind(L"missing ", 0) == 0) return -2;

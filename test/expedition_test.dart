@@ -699,16 +699,26 @@ void main() {
       expect(scans, 3);
     },
   );
-  testWidgets('a single empty OCR frame does not blink the labels', (
+  testWidgets('a missed frame hides and disables the button but keeps prices', (
     tester,
   ) async {
     final reward = frame;
     exp.configure(true, 'exalted');
     await tester.pump();
+    final id = visibleId!;
     frame = (window: 1, data: '');
     await tester.pump(const Duration(milliseconds: 500));
+    expect(visibleId, isNull);
+    await exp.report(
+      id,
+      false,
+      send: (_, _) async => fail('stale button submitted a report'),
+      journal: Diagnostics(File('test/fixtures/missing-log-exile-test')),
+    );
     frame = reward;
     await tester.pump(const Duration(milliseconds: 500));
+    expect(visibleId, id);
+    expect(buttons.last, (id, ''));
     expect([shown, cleared], [1, 0]);
     frame = (window: 1, data: '');
     await tester.pump(const Duration(milliseconds: 500));
