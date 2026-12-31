@@ -11,6 +11,7 @@ class PriceOverlay {
   PriceOverlay(this.assets);
   final TradeAssets assets;
   static const _channel = MethodChannel('exile_check/expedition');
+  static const _book = MethodChannel('exile_check/book_report');
   static const _units = {'divine': 'Div', 'chaos': 'Chaos', 'exalted': 'Ex'};
   final _icons = <String, ByteData>{};
 
@@ -42,6 +43,122 @@ class PriceOverlay {
   }
 
   Future<void> clear() => _channel.invokeMethod<void>('clear');
+
+  static void onReport(ValueChanged<int>? send) {
+    _book.setMethodCallHandler(
+      send == null
+          ? null
+          : (call) async {
+              final id = call.arguments;
+              if (call.method == 'report' && id is int) send(id);
+            },
+    );
+  }
+
+  static Future<void> clearReport() => _book.invokeMethod<void>('clear');
+
+  // Keep the button above the first possible tag and the OCR search area.
+  // It has its own layer so a failed quote cannot remove the manual action.
+  static Future<void> paintReport(
+    ScanPage page,
+    int? viewportWidth,
+    int id,
+    String status,
+    bool en,
+    bool Function() current,
+  ) async {
+    final scale = (page.height / 1080).clamp(.75, 2.5);
+    final width = (246 * scale).ceil(), height = (50 * scale).ceil();
+    final y = (page.height / 9 - 18 * scale.clamp(.85, 2.5) - height)
+        .floor()
+        .clamp(0, page.height);
+    final x = (page.edge + (page.height * .055).round()).clamp(
+      0,
+      viewportWidth == null
+          ? page.edge
+          : (viewportWidth - width).clamp(0, viewportWidth),
+    );
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(scale);
+    final box = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(.5, .5, 245, 49),
+      const Radius.circular(5),
+    );
+    canvas.drawRRect(box, Paint()..color = const Color(0xfa1d2027));
+    canvas.drawRRect(
+      box,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..color = const Color(0xff65616a),
+    );
+    void line(String label, double center, double size, Color color) {
+      final text = TextPainter(
+        textDirection: TextDirection.ltr,
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            fontFamily: 'Segoe UI',
+            fontSize: size,
+            color: color,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      )..layout();
+      text.paint(
+        canvas,
+        Offset(123 - text.width / 2, center - text.height / 2),
+      );
+      text.dispose();
+    }
+
+    line(
+      switch (status) {
+        'sending' => en ? 'Sending…' : 'Отправка…',
+        'failed' => en ? 'Retry report' : 'Повторить отправку',
+        'limited' =>
+          en ? 'Limit reached · retry later' : 'Лимит · повторить позже',
+        '' => en ? 'Send bug report' : 'Отправить отчёт об ошибке',
+        _ => en ? 'Sent · $status' : 'Отправлено · $status',
+      },
+      15,
+      14,
+      const Color(0xffebc580),
+    );
+    line(
+      viewportWidth == null
+          ? (en ? 'Log · 30 days' : 'Журнал · 30 дней')
+          : (en
+                ? 'Rewards image and log · 30 days'
+                : 'Снимок наград и журнал · 30 дней'),
+      35,
+      12,
+      const Color(0xffb5bbc6),
+    );
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width, height);
+    picture.dispose();
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    if (bytes == null || !current()) return;
+    final pixels = Uint8List.sublistView(bytes);
+    for (var i = 0; i < pixels.length; i += 4) {
+      final red = pixels[i];
+      pixels[i] = pixels[i + 2];
+      pixels[i + 2] = red;
+    }
+    final shown = await _book.invokeMethod<bool>('paint', [
+      page.window,
+      x,
+      y,
+      width,
+      height,
+      pixels,
+      viewportWidth ?? 0,
+      page.height,
+      id,
+    ]);
+    if (shown != true && current()) throw StateError('Book button unavailable');
+  }
 
   Future<void> paint(
     ScanPage page,

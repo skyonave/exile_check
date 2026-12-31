@@ -368,7 +368,10 @@ void main() {
     expect(index.read(StashFrame(Uint8List(1), 944, 1151)), isNull);
     const viewport = (window: 1, width: 2048, height: _height);
     expect(QuadLayout.detect(_frame(step: 56))?.cells, 12);
-    final scan = await StashCapture(_frame(), viewport).read(index: index);
+    final captured = StashCapture(_frame(), viewport);
+    final scan = await captured.read(index: index);
+    expect(captured.reportCrop!.width, 672);
+    expect(captured.reportCrop!.height, 672);
     expect(scan.tab, StashTab.quad);
     expect(scan.read.counts, isEmpty);
   });

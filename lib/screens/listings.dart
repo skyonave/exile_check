@@ -597,6 +597,7 @@ class LotTable extends StatefulWidget {
     required this.original,
     this.artwork,
     this.more,
+    this.onPageError,
     this.display = '',
     this.rates,
   });
@@ -608,6 +609,7 @@ class LotTable extends StatefulWidget {
   final Future<Uri?>? artwork;
   final List<Listing> lots;
   final LotPages? more;
+  final ValueChanged<MarketError?>? onPageError;
   final String fallback;
   @override
   State<LotTable> createState() => _LotTableState();
@@ -628,7 +630,13 @@ class _LotTableState extends State<LotTable> {
     });
     try {
       await page.next();
+      if (mounted) widget.onPageError?.call(null);
     } on Exception catch (error) {
+      if (mounted) {
+        widget.onPageError?.call(
+          error is MarketError ? error : const MarketError('fetch'),
+        );
+      }
       if (error is MarketPause) _pause = error;
       _failed = true;
     } finally {

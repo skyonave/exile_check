@@ -470,7 +470,11 @@ class QuadIndex {
     return (size: size, choices: [leader], score: best);
   }
 
-  StashRead? read(StashFrame frame, {QuadLayout? layout}) {
+  StashRead? read(
+    StashFrame frame, {
+    QuadLayout? layout,
+    List<Map<String, Object>>? decisions,
+  }) {
     if (!frame.valid) return null;
     layout ??= QuadLayout.detect(frame);
     if (layout == null) return null;
@@ -491,8 +495,22 @@ class QuadIndex {
         match = _contrastOffer(board, x, y, marked) ?? marked;
       }
       match ??= _match(board, x, y);
+      final trace = decisions == null
+          ? null
+          : <String, Object>{
+              'slot': i,
+              'decision': match == null ? 'unmatched' : 'filtered',
+              if (match != null) ...{
+                'score': match.score,
+                'best': match.choices.first.id,
+                'width': match.size.$1,
+                'height': match.size.$2,
+              },
+            };
+      if (trace != null) decisions!.add(trace);
       if (match == null) continue;
       if (marked != null && match.score < .82) {
+        trace?['decision'] = 'uncertain_mark';
         board.consume(x, y, marked.size);
         pending.add((
           slot: i,
@@ -508,6 +526,7 @@ class QuadIndex {
       // promote a mixed base/currency match to a unique or a review row.
       if (layout.tab == StashTab.vendor &&
           match.choices.any((choice) => !choice.unique)) {
+        trace?['decision'] = 'vendor_non_unique';
         continue;
       }
       // Unaffordable Ritual offers have grey highlights and muted artwork.
@@ -526,10 +545,14 @@ class QuadIndex {
       }
       // A weak base match across adjacent rewards must not consume them.
       if (layout.tab.offers && match.score < .82 && match.choices.first.base) {
+        trace?['decision'] = 'weak_base';
         continue;
       }
       final first = match.choices.first;
-      if (match.score < reviewThreshold && !first.base) continue;
+      if (match.score < reviewThreshold && !first.base) {
+        trace?['decision'] = 'below_review_threshold';
+        continue;
+      }
       // Several stacked belts can look like one tall equipment base. Keep
       // scanning the next row if it contains a stronger independent match.
       if (first.base && match.score < .82 && match.size.$2 > 1) {
@@ -541,7 +564,10 @@ class QuadIndex {
         }
       }
       board.consume(x, y, match.size);
-      if (match.choices.any((v) => v.base)) continue;
+      if (match.choices.any((v) => v.base)) {
+        trace?['decision'] = 'base';
+        continue;
+      }
       final family = _tiers[first.id];
       final tier = family == null ? 1 : board.tier(x, y);
       final quantity =
@@ -567,9 +593,19 @@ class QuadIndex {
           ..clear()
           ..add(family[tier - 1]);
       }
-      if (choices.length > 1 ||
-          quantity == null ||
-          match.score < (first.unique ? .82 : .84)) {
+      final threshold = first.unique ? .82 : .84;
+      trace?.addAll({
+        'threshold': threshold,
+        'tier': tier,
+        'decision': choices.length > 1
+            ? 'ambiguous'
+            : quantity == null
+            ? 'quantity_unknown'
+            : match.score < threshold
+            ? 'low_score'
+            : 'matched',
+      });
+      if (choices.length > 1 || quantity == null || match.score < threshold) {
         pending.add((
           slot: i,
           count: quantity,

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'release_updates.dart';
@@ -14,6 +15,52 @@ class Diagnostics {
   static const maxBytes = 64 * 1024;
   String? _lastErrorCode;
   String? get lastErrorCode => _lastErrorCode;
+
+  // Read only the active application log. Ignore unrelated or injected lines.
+  Future<String?> reportLog() async {
+    try {
+      final length = await file.length();
+      if (length == 0) return null;
+      final start = length > maxBytes ? length - maxBytes : 0;
+      final lines = await file
+          .openRead(start, length)
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .toList();
+      return cleanLog(lines);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static String? cleanLog(List<String> lines) {
+    final event = RegExp(
+      r'^\d{4}-\d\d-\d\dT[\d:.Z+-]+ \[\d+\] (?:start |exit-|trade |ocr-|update-|expedition |rollback|[a-z-]+ [A-Za-z0-9_]+$)',
+    );
+    final frame = RegExp(r'^#\d+\s+');
+    final sensitive = RegExp(
+      r'poesessid|authorization|cookie|bearer\s|whisper|password|token\s*[:=]|api[_-]?key|https?://|@|\x00',
+      caseSensitive: false,
+    );
+    final local = RegExp(
+      r'(?:file:/+|[a-z]:[\\/]|/(?:home|Users)/)[^)]*',
+      caseSensitive: false,
+    );
+    final output = <String>[];
+    var bytes = 0;
+    for (final line in lines.reversed) {
+      if (line.isEmpty || !(event.hasMatch(line) || frame.hasMatch(line))) {
+        continue;
+      }
+      final safe = sensitive.hasMatch(line)
+          ? '[redacted]'
+          : line.replaceAll(local, '[local]');
+      bytes += utf8.encode(safe).length + 1;
+      if (bytes > maxBytes) break;
+      output.add(safe);
+    }
+    return output.isEmpty ? null : output.reversed.join('\n');
+  }
 
   void install() {
     FlutterError.onError = (details) {

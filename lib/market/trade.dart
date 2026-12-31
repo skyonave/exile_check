@@ -298,6 +298,22 @@ class LotPages {
   }
 }
 
+// A query belongs to the result or failure, never to a global "last search".
+class TradeFailure extends MarketError {
+  TradeFailure(this.cause, this.request, this.phase)
+    : super(cause.message, cause.status, cause.english);
+  final MarketError cause;
+  final Json request;
+  final String phase;
+
+  String? get reason => switch (cause) {
+    MarketError.unknownBase => 'unknown_base',
+    MarketError.tooComplex => 'query_too_complex',
+    MarketError(status: 400) => 'rejected',
+    _ => null,
+  };
+}
+
 class Results {
   const Results(
     this.total,
@@ -305,6 +321,7 @@ class Results {
     this.link,
     this.legacyLinks = const {},
     this.statIds = const {},
+    this.request,
     this.more,
   });
 
@@ -348,6 +365,7 @@ class Results {
       more?.available == true ||
       more?.extra.isNotEmpty == true;
   final Set<String> statIds;
+  final Json? request;
   final int total;
   final List<Listing> lots;
   final Uri? link;
@@ -661,6 +679,7 @@ class Trade {
       total,
       lots,
       legacyLinks: links,
+      request: {'searches': bodies},
       statIds: ids,
       more: pages.isEmpty ? null : LotPages.combined(pages),
     );
@@ -689,7 +708,14 @@ class Trade {
       );
     }
     _lastPost = cache.now();
-    final reply = object((await cache.send(url, body: body)).data);
+    final Json reply;
+    try {
+      reply = object((await cache.send(url, body: body)).data);
+    } on MarketPause {
+      rethrow;
+    } on MarketError catch (error) {
+      throw TradeFailure(error, body, paginate ? 'search' : 'reference');
+    }
     final data = reply['result'];
     final id = reply['id'];
     final total = number(reply['total'])?.toInt();
@@ -733,7 +759,14 @@ class Trade {
         'realm': 'poe2',
       });
 
-      final fetched = object((await cache.send(fetch)).data);
+      final Json fetched;
+      try {
+        fetched = object((await cache.send(fetch)).data);
+      } on MarketPause {
+        rethrow;
+      } on MarketError catch (error) {
+        throw TradeFailure(error, body, 'fetch');
+      }
       if (fetched['result'] is! List) {
         throw const MarketError(
           'Trade не вернул карточки лотов',
@@ -762,6 +795,7 @@ class Trade {
       total,
       lots,
       link: link,
+      request: body,
       more: paginate && ticket == _scheduled && first.length < ids.length
           ? LotPages(ids.skip(first.length).toList(), fetchBatch)
           : null,

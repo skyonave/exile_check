@@ -14,17 +14,24 @@ String offerPrice(StashTab tab, num? value) {
   return tab == StashTab.favours ? overlayAmount(value) : amount(value);
 }
 
-// Only the currency strip receives clicks. The grid and rows stay click-through.
+// Only the currency strip and report button receive clicks.
 class OfferOverlay {
   static const _channel = MethodChannel('exile_check/offers');
   static const _units = {'divine': 'Div', 'chaos': 'Chaos', 'exalted': 'Ex'};
 
-  static void onCurrency(ValueChanged<String>? change) {
+  static void onCurrency(
+    ValueChanged<String>? change, {
+    ValueChanged<int>? onReport,
+  }) {
     _channel.setMethodCallHandler(
       change == null
           ? null
           : (call) async {
               final index = call.arguments;
+              if (call.method == 'report' && index is int) {
+                onReport?.call(index);
+                return;
+              }
               if (call.method == 'currency' &&
                   index is int &&
                   index >= 0 &&
@@ -48,8 +55,10 @@ class OfferOverlay {
   static Future<void> paint(
     OfferPrices page,
     bool Function() current,
-    bool en,
-  ) async {
+    bool en, {
+    int reportId = 0,
+    String reportStatus = '',
+  }) async {
     final view = page.viewport;
     final scale = QuadLayout.scale(view.height);
     final left = view.width ~/ 2 + (25 * scale).round();
@@ -248,7 +257,8 @@ class OfferOverlay {
           bold: row.valuable,
         );
         final line = math.max(35.0, (label.height + 10).ceilToDouble());
-        if (y + line + footer + 28 > view.height / scale - 194) {
+        if (y + line + footer + 28 + (reportId > 0 ? 66 : 0) >
+            view.height / scale - 194) {
           label.dispose();
           price.dispose();
           break;
@@ -281,9 +291,13 @@ class OfferOverlay {
       }
       final more = page.rows.length - drawn;
       final notes = [
+        if (page.rows.isEmpty && page.pending == 0)
+          en ? 'No items recognized' : 'Предметы не распознаны',
         if (more > 0) '+$more',
         if (page.pending > 0)
-          en ? 'Unclear · ${page.pending}' : 'Не распознано · ${page.pending}',
+          en
+              ? 'Recognized ${page.rows.length}/${page.rows.length + page.pending}'
+              : 'Распознано ${page.rows.length}/${page.rows.length + page.pending}',
         if (page.stale) en ? 'Cached' : 'Из кэша',
       ];
       if (notes.isNotEmpty) {
@@ -311,7 +325,49 @@ class OfferOverlay {
         size: 13,
       );
       text(threshold, width - 11, y + 16, 125, muted, right: true, size: 13);
-      final height = y + footer;
+      final reportY = y + footer + 3;
+      final height = y + footer + (reportId > 0 ? 66 : 0);
+      if (reportId > 0) {
+        final urgent =
+            page.pending > 0 ||
+            page.rows.isEmpty ||
+            page.rows.any((row) => row.value == null);
+        fill(0, reportY, width, 63, const Color(0xff191b21));
+        fill(
+          6,
+          reportY + 4,
+          width - 12,
+          31,
+          urgent ? const Color(0xff513927) : const Color(0xff282c34),
+        );
+        final label = switch (reportStatus) {
+          'sending' => en ? 'Sending…' : 'Отправка…',
+          'failed' => en ? 'Retry report' : 'Повторить отправку',
+          'limited' =>
+            en ? 'Limit reached · retry later' : 'Лимит · повторить позже',
+          '' => en ? 'Send bug report' : 'Отправить отчёт об ошибке',
+          _ => en ? 'Sent · $reportStatus' : 'Отправлено · $reportStatus',
+        };
+        text(
+          label,
+          16,
+          reportY + 19,
+          width - 28,
+          urgent ? gold : white,
+          size: 14,
+          bold: urgent,
+        );
+        text(
+          en
+              ? 'Grid image and log · 30 days'
+              : 'Снимок сетки и журнал · 30 дней',
+          12,
+          reportY + 49,
+          width - 24,
+          muted,
+          size: 12.5,
+        );
+      }
       if (!ritual) {
         canvas.drawRect(
           Rect.fromLTWH(.5, .5, width - 1, height - 1),
@@ -349,6 +405,13 @@ class OfferOverlay {
         (stripY * scale).round(),
         (stripW * scale).round(),
         (stripH * scale).round(),
+        if (reportId > 0) ...[
+          (6 * scale).round(),
+          ((reportY + 4) * scale).round(),
+          ((width - 12) * scale).round(),
+          (31 * scale).round(),
+          reportId,
+        ],
       ]);
       if (shown != true && current()) {
         throw StateError('Offer overlay unavailable');

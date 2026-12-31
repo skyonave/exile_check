@@ -3,6 +3,9 @@ import 'package:flutter/foundation.dart' show listEquals;
 import '../catalog/trade_assets.dart';
 import '../market/ninja.dart';
 import '../services/diagnostics.dart';
+import '../services/bug_report.dart';
+import '../services/report_image.dart';
+import 'scan_report.dart';
 import 'reader.dart';
 import 'scanner.dart';
 import 'summary.dart';
@@ -103,6 +106,85 @@ class LiveOffers {
   OfferPrices? _shown;
   ({StashRead read, Map<String, Quote> quotes, DivineRates? fx})? _priced;
   int _revision = 0;
+  ReportCrop? _crop;
+  int _reportId = 0;
+  int get reportId => _reportId;
+  String _reportStatus = '';
+  String get reportStatus => _reportStatus;
+  DateTime? _blockedUntil;
+
+  Future<void> report(
+    int id,
+    bool en, {
+    Future<ReportReceipt> Function(BugReport, bool) send = sendBugReport,
+    Diagnostics? journal,
+  }) async {
+    final page = _shown, priced = _priced, crop = _crop;
+    if (page == null ||
+        priced == null ||
+        id != _reportId ||
+        _league != league() ||
+        _reportStatus == 'sending' ||
+        _reportStatus.startsWith('EC-')) {
+      return;
+    }
+    Future<void> status(String value) async {
+      final shown = _shown;
+      if (shown == null) return;
+      bool current() =>
+          id == _reportId && identical(shown, _shown) && _priced != null;
+      if (!current()) return;
+      _reportStatus = value;
+      try {
+        await paint(shown, current);
+      } catch (error, stack) {
+        diagnostics.error('offers-status', error, stack);
+      }
+    }
+
+    if (_blockedUntil?.isAfter(DateTime.now()) ?? false) {
+      return status('limited');
+    }
+    final read = priced.read;
+    final report = BugReport(
+      page.tab == StashTab.favours ? 'ritual' : 'vendor',
+      'Live scan; types=${read.counts.length}; pending=${read.pending.length}; recognized=${page.rows.length}; highlighted=${page.rows.where((row) => row.valuable).length}',
+      tab: page.tab.name,
+      league: _league,
+      recognition: {
+        ...recognitionData(read, crop),
+        'source': 'overlay',
+        'currency': page.currency,
+        'threshold': page.minimum,
+        'thresholdCurrency': page.minimumCurrency,
+        'stale': page.stale,
+        'prices': [
+          for (final row in page.rows)
+            {
+              'slot': row.area.slot,
+              'value': row.value,
+              'highlighted': row.valuable,
+            },
+        ],
+      },
+    );
+    await status('sending');
+    try {
+      final ready = await prepareReport(
+        report,
+        crop?.image,
+        'grid',
+        journal: journal,
+      );
+      final receipt = await send(ready, en);
+      await status('EC-${receipt.id.substring(0, 8)}');
+    } on ReportLimit catch (e) {
+      _blockedUntil = DateTime.now().add(e.delay);
+      await status('limited');
+    } on Exception {
+      await status('failed');
+    }
+  }
 
   bool enabled(StashTab tab) => _enabled.contains(tab);
 
@@ -170,6 +252,8 @@ class LiveOffers {
   }
 
   void _hide() {
+    _crop = null;
+    _reportStatus = '';
     if (_page != null) unawaited(clear());
     _shown = null;
     _priced = null;
@@ -177,6 +261,7 @@ class LiveOffers {
 
   void _reset({bool keepOverlay = false}) {
     _revision++;
+    _crop = null;
     _priced = null;
     _retry = null;
     if (!keepOverlay) _hide();
@@ -238,12 +323,32 @@ class LiveOffers {
       if (!current()) return;
       final result = await read(capture, assets);
       if (!current()) return;
-      if (result.counts.isEmpty && result.pending.isEmpty) {
+      _crop = capture.reportCrop;
+      final missedGrid =
+          capture.tab == StashTab.favours &&
+          (_crop?.decisions.any(
+                (d) => const {
+                  'unmatched',
+                  'uncertain_mark',
+                  'below_review_threshold',
+                  'weak_base',
+                }.contains(d['decision']),
+              ) ??
+              false);
+      if (result.counts.isEmpty && result.pending.isEmpty && !missedGrid) {
         _hide();
         return;
       }
       final items = result.counts.keys.map(assets.byId).whereType<TradeAsset>();
-      final quotes = await quote(items);
+      Map<String, Quote> quotes = const {};
+      if (items.isNotEmpty) {
+        try {
+          quotes = await quote(items);
+        } on Exception catch (error, stack) {
+          if (!current()) return;
+          diagnostics.error('offers-prices', error, stack);
+        }
+      }
       if (!current()) return;
       await _render(
         capture.viewport,
@@ -316,19 +421,29 @@ class LiveOffers {
         stale: quotes.values.any((q) => q.stale) || fx?.stale == true,
         pending: result.pending.length,
       );
-      _priced = (read: result, quotes: quotes, fx: fx);
+      final next = (read: result, quotes: quotes, fx: fx);
       final old = _shown;
       if (old != null &&
+          _reportStatus.isEmpty &&
+          old.tab == page.tab &&
           old.currency == page.currency &&
           old.dx == page.dx &&
           old.dy == page.dy &&
           old.stale == page.stale &&
           old.pending == page.pending &&
           listEquals(old.rows, page.rows)) {
+        _priced = next;
         return;
       }
+      if (!reprice) {
+        ++_reportId;
+        _reportStatus = '';
+      }
       await paint(page, current);
-      if (current()) _shown = page;
+      if (current()) {
+        _shown = page;
+        _priced = next;
+      }
     } catch (error, stack) {
       if (!current()) return;
       _hide();

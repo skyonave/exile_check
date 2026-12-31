@@ -541,6 +541,8 @@ void main() {
           .report();
       expect(scanReport.tab, 'currency');
       expect(scanReport.description, contains('slots=49'));
+      expect(find.text('Отправить отчёт об ошибке'), findsOneWidget);
+      expect(scanReport.recognition!['pending'].first['slot'], 49);
       expect(scanReport.description, isNot(contains('divine')));
       final mouse = await tester.createGesture(
         kind: ui.PointerDeviceKind.mouse,
@@ -567,6 +569,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(highlights.last, 49);
       const choice = 'bloodvial-of-rithva';
+      final review = tester.widget<ReportBar>(find.byType(ReportBar)).report();
+      expect(review.recognition!['activeSlot'], 49);
+      expect(
+        review.recognition!['reviewed'].single['suggested'],
+        contains(choice),
+      );
       for (final vial in assets.all.where(
         (a) => a.id.startsWith('bloodvial-of-'),
       )) {
@@ -574,8 +582,24 @@ void main() {
       }
       await tester.tap(find.text(assets.byId(choice)!.ru).last);
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ReportBar>(find.byType(ReportBar))
+            .report()
+            .recognition!['reviewed']
+            .single['picked'],
+        choice,
+      );
       await tester.tap(find.text('Применить'));
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ReportBar>(find.byType(ReportBar))
+            .report()
+            .recognition!['reviewed']
+            .single['selected'],
+        choice,
+      );
       expect(highlights.last, isNull);
       await mouse.removePointer();
       expect(find.text('Уточнить ›'), findsNothing);
@@ -619,6 +643,8 @@ void main() {
           .widget<ReportBar>(find.byType(ReportBar))
           .report();
       expect(failedReport.error, 'tab');
+      expect(failedReport.recognition, isNull);
+      expect(find.text('Отправить отчёт об ошибке'), findsOneWidget);
       expect(failedReport.tab, isNull);
       expect(failedReport.description, isNot(contains('slots=')));
       expect(StashSnapshot.load(file)!.read.counts['divine'], 83);

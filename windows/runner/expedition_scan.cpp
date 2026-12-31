@@ -160,8 +160,7 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
     }
   }
   if (hash == previous && previous) return L"same";
-  // Stack just the candidate text strips. Neither screenshots nor raw OCR
-  // are sent to any service or written to the filesystem.
+  // Stack just the candidate text strips for local Windows OCR.
   Storage::Streams::DataWriter writer;
   writer.WriteBytes(pixels);
   auto bitmap = Graphics::Imaging::SoftwareBitmap::CreateCopyFromBuffer(
@@ -188,20 +187,37 @@ std::wstring recognize(const Frame& f, int edge, const std::vector<Line>& rows,
       if (!strips[i].empty()) values[i] += L"\t" + strips[i];
     }
   }
-  if (!supported) return L"unsupported";
   std::wstring output = std::to_wstring(hash) + L" " + std::to_wstring(edge) +
                         L" " + std::to_wstring(f.height);
+  if (!supported) output = L"missing " + output;
   for (size_t i = 0; i < rows.size(); ++i) {
     output += L"\n" + std::to_wstring((rows[i].top+rows[i].bottom)/2) + values[i];
   }
   return output;
 }
-std::wstring scan(const Frame& image, uint32_t previous) {
-  const int edge = pageEdge(image);
-  if (!edge) return {};
-  const auto candidates = lines(image, edge);
-  if (candidates.empty()) return {};
-  return recognize(image, edge, candidates, previous);
+// Copy only the reward column from the exact OCR frame. A stray ink pixel
+// must never extend the crop across the whole book. Dart owns the COM block.
+RGBQUAD* rewardCrop(const Frame& image, int edge, const std::vector<Line>& rows,
+                    int* bounds) {
+  const int h = image.height;
+  int left = edge - h / 4;
+  for (const auto& row : rows) left = std::min(left, row.left);
+  left = std::max({left, edge - h * 2 / 5, h / 20});
+  const int top = std::max(h / 10, rows.front().top - h / 36);
+  const int bottom = std::min(h * 95 / 100, rows.back().bottom + h / 36);
+  const int width = edge - left, height = bottom - top;
+  if (width <= 0 || height <= 0 || width * height > 12 * 1024 * 1024) return nullptr;
+  auto* pixels = static_cast<RGBQUAD*>(CoTaskMemAlloc(width * height * sizeof(RGBQUAD)));
+  if (!pixels) return nullptr;
+  for (int y = 0; y < height; ++y) {
+    std::copy_n(&image.at(left, top + y), width, pixels + y * width);
+  }
+  for (int i = 0; i < width * height; ++i) pixels[i].rgbReserved = 255;
+  bounds[0] = left;
+  bounds[1] = top;
+  bounds[2] = width;
+  bounds[3] = height;
+  return pixels;
 }
 
 struct Apartment {
@@ -346,9 +362,10 @@ extern "C" __declspec(dllexport) int ExileStash(HWND game, RGBQUAD* buffer,
 
 // Called only for a verified PoE 2 foreground window. Coordinates are physical
 // client pixels. Re-check focus before reading and after the OCR work.
-extern "C" __declspec(dllexport) int ExileScan(HWND game, uint32_t previous,
-                                               wchar_t* buffer, int capacity,
-                                               int* method) noexcept {
+extern "C" __declspec(dllexport) int ExileScanBook(
+    HWND game, uint32_t previous, wchar_t* buffer, int capacity,
+    int* method, RGBQUAD** crop, int* bounds) noexcept {
+  if (crop) *crop = nullptr;
   try {
     Capture dc;
     Frame frame{};
@@ -357,11 +374,28 @@ extern "C" __declspec(dllexport) int ExileScan(HWND game, uint32_t previous,
     Apartment apartment;
     if (FAILED(apartment.result)) return -1;
     if (expedition_labels_lost.exchange(false)) previous = 0;
-    auto text = scan(frame, previous);
+    const int edge = pageEdge(frame);
+    if (!edge) return 0;
+    const auto rows = lines(frame, edge);
+    if (rows.empty()) return 0;
+    auto text = recognize(frame, edge, rows, previous);
     if (game != GetForegroundWindow() || text.empty()) return 0;
-    if (text == L"unsupported") return -2;
+    if (!crop && text.rfind(L"missing ", 0) == 0) return -2;
     if (text.size() >= static_cast<size_t>(capacity)) return -1;
     std::copy(text.begin(), text.end(), buffer);
+    if (crop && bounds && text != L"same") {
+      RECT area{};
+      if (!GetClientRect(game, &area) || area.bottom != frame.height ||
+          area.right < frame.width || game != GetForegroundWindow()) return 0;
+      bounds[4] = area.right;
+      *crop = rewardCrop(frame, edge, rows, bounds);
+    }
     return static_cast<int>(text.size());
   } catch (...) { return -1; }
+}
+
+extern "C" __declspec(dllexport) int ExileScan(HWND game, uint32_t previous,
+                                               wchar_t* buffer, int capacity,
+                                               int* method) noexcept {
+  return ExileScanBook(game, previous, buffer, capacity, method, nullptr, nullptr);
 }

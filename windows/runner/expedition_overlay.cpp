@@ -11,11 +11,18 @@ struct Layer {
   HWND window = nullptr;
   HWND game = nullptr;
   HWND buttons = nullptr;
+  HWND report = nullptr;
+  int report_id = 0;
+  int pressed_id = 0;
+  RECT report_area{};
   RECT strip{};
   POINT offset{};
   SIZE viewport{};
 
   void Clear() {
+    if (report) DestroyWindow(report);
+    report = nullptr;
+    report_id = pressed_id = 0;
     if (buttons) DestroyWindow(buttons);
     buttons = nullptr;
     if (window) DestroyWindow(window);
@@ -23,11 +30,16 @@ struct Layer {
   }
 };
 
-Layer prices, highlight, offers, offerMarks;
+Layer prices, highlight, offers, offerMarks, bookReport;
 HWND checker = nullptr;
 flutter::BinaryMessenger* overlayMessenger = nullptr;
 
 void MoveButtons(const POINT& origin) {
+  if (offers.report) {
+    const auto& box = offers.report_area;
+    SetWindowPos(offers.report, HWND_TOPMOST, origin.x + box.left, origin.y + box.top,
+                 box.right - box.left, box.bottom - box.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  }
   const auto& r = offers.strip;
   SetWindowPos(offers.buttons, HWND_TOPMOST, origin.x + r.left, origin.y + r.top,
                r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -50,13 +62,17 @@ bool Locate(const Layer& layer, POINT& at) {
 }
 
 LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-  if (hwnd == offers.buttons) {
+  const bool book = hwnd == bookReport.window;
+  if (book || hwnd == offers.buttons || hwnd == offers.report) {
+    auto& owner = book ? bookReport : offers;
+    const bool report = book || hwnd == offers.report;
     if (msg == WM_NCHITTEST) return HTCLIENT;
     if (msg == WM_SETCURSOR) {
       SetCursor(LoadCursorW(nullptr, IDC_HAND));
       return TRUE;
     }
     if (msg == WM_LBUTTONDOWN) {
+      if (report) owner.pressed_id = owner.report_id;
       SetCapture(hwnd);
       return 0;
     }
@@ -65,12 +81,16 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       POINT at{};
       RECT area{};
       POINT click{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
-      if (overlayMessenger && Locate(offers, at) && GetClientRect(hwnd, &area) &&
+      if (overlayMessenger && Locate(owner, at) && GetClientRect(hwnd, &area) &&
           PtInRect(&area, click)) {
         const int index = static_cast<int>(click.x * 3 / area.right);
         flutter::MethodChannel<flutter::EncodableValue> channel(
-            overlayMessenger, "exile_check/offers", &flutter::StandardMethodCodec::GetInstance());
-        channel.InvokeMethod("currency", std::make_unique<flutter::EncodableValue>(index));
+            overlayMessenger, book ? "exile_check/book_report" : "exile_check/offers",
+            &flutter::StandardMethodCodec::GetInstance());
+        if (!report || owner.pressed_id == owner.report_id) {
+          channel.InvokeMethod(report ? "report" : "currency",
+              std::make_unique<flutter::EncodableValue>(report ? owner.report_id : index));
+        }
       }
       return 0;
     }
@@ -79,13 +99,13 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
   }
   if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
   if (msg == WM_TIMER) {
-    auto& layer = hwnd == highlight.window ? highlight :
+    auto& layer = book ? bookReport : hwnd == highlight.window ? highlight :
                   hwnd == offerMarks.window ? offerMarks :
                   hwnd == offers.window ? offers : prices;
     POINT origin{};
     if (!Locate(layer, origin)) {
       layer.Clear();
-      if (&layer == &prices) expedition_labels_lost.store(true);
+      if (book || &layer == &prices) expedition_labels_lost.store(true);
     } else {
       RECT previous{};
       GetWindowRect(hwnd, &previous);
@@ -102,7 +122,10 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 
 bool Paint(Layer& layer, const flutter::EncodableList& args) {
   const bool sized = &layer != &prices;
-  if (args.size() != (&layer == &offers ? 12u : sized ? 8u : 6u)) return false;
+  const bool with_report = &layer == &offers && args.size() == 17u;
+  const bool book = &layer == &bookReport;
+  if (!with_report && args.size() != (&layer == &offers ? 12u : book ? 9u : sized ? 8u : 6u)) return false;
+  if (book) layer.report_id = std::get<int>(args[8]);
   layer.game = reinterpret_cast<HWND>(args[0].LongValue());
   const int width = std::get<int>(args[3]), height = std::get<int>(args[4]);
   const auto& pixels = std::get<std::vector<uint8_t>>(args[5]);
@@ -111,6 +134,7 @@ bool Paint(Layer& layer, const flutter::EncodableList& args) {
   if (!GetClientRect(layer.game, &client)) return false;
   layer.viewport = sized ? SIZE{std::get<int>(args[6]), std::get<int>(args[7])}
                          : SIZE{client.right, client.bottom};
+  if (book && !layer.viewport.cx) layer.viewport.cx = client.right;
   POINT at{};
   if (!Locate(layer, at) || width <= 0 || width > (sized ? 2560 : 1024) ||
       height <= 0 || height > (&layer == &highlight ? 2560 : 8640) ||
@@ -125,7 +149,7 @@ bool Paint(Layer& layer, const flutter::EncodableList& args) {
     cls.lpfnWndProc = LabelsProc;
     cls.lpszClassName = L"ExileGameOverlay";
     if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-    layer.window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
+    layer.window = CreateWindowExW(WS_EX_LAYERED | (book ? 0 : WS_EX_TRANSPARENT) | WS_EX_TOOLWINDOW |
         WS_EX_NOACTIVATE | WS_EX_TOPMOST, cls.lpszClassName, L"", WS_POPUP,
         0, 0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
     if (!layer.window || !SetTimer(layer.window, 1, 80, nullptr)) return false;
@@ -143,6 +167,22 @@ bool Paint(Layer& layer, const flutter::EncodableList& args) {
     const int w = std::get<int>(args[10]), h = std::get<int>(args[11]);
     if (w < 3 || h <= 0 || x < 0 || y < 0 || x > width - w || y > height - h) return false;
     layer.strip = {x, y, x + w, y + h};
+    if (with_report) {
+      const int rx = std::get<int>(args[12]), ry = std::get<int>(args[13]);
+      const int rw = std::get<int>(args[14]), rh = std::get<int>(args[15]);
+      if (rw <= 0 || rh <= 0 || rx < 0 || ry < y + h || rx > width - rw || ry > height - rh) return false;
+      layer.report_area = {rx, ry, rx + rw, ry + rh};
+      layer.report_id = std::get<int>(args[16]);
+      if (!layer.report) {
+        layer.report = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW |
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"ExileGameOverlay", L"", WS_POPUP,
+            0, 0, 0, 0, layer.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!layer.report || !SetLayeredWindowAttributes(layer.report, 0, 1, LWA_ALPHA)) return false;
+      }
+    } else if (layer.report) {
+      DestroyWindow(layer.report);
+      layer.report = nullptr;
+    }
   }
   HDC memory = CreateCompatibleDC(nullptr);
   if (!memory) return false;
@@ -197,6 +237,7 @@ void RegisterLayer(flutter::BinaryMessenger* messenger, const char* channel_name
 }  // namespace
 
 void ClearGameOverlays() {
+  bookReport.Clear();
   prices.Clear();
   offers.Clear();
   offerMarks.Clear();
@@ -209,6 +250,7 @@ void RegisterGameOverlays(flutter::BinaryMessenger* messenger, HWND owner) {
   checker = owner;
   overlayMessenger = messenger;
   RegisterLayer(messenger, "exile_check/expedition", prices);
+  RegisterLayer(messenger, "exile_check/book_report", bookReport);
   RegisterLayer(messenger, "exile_check/offers", offers);
   RegisterLayer(messenger, "exile_check/offer_marks", offerMarks);
   RegisterLayer(messenger, "exile_check/stash", highlight);

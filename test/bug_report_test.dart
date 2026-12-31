@@ -3,8 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/screens/report_bar.dart';
+import 'package:exile_check/screens/desktop.dart';
 import 'package:exile_check/screens/ui.dart';
 import 'package:exile_check/services/bug_report.dart';
+import 'package:exile_check/services/diagnostics.dart';
+import 'package:exile_check/services/report_image.dart';
+import 'package:exile_check/stash/reader.dart';
+import 'package:exile_check/stash/quad.dart';
+import 'package:exile_check/stash/scan_report.dart';
 import 'package:exile_check/services/release_updates.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +41,141 @@ class _Loopback implements HttpClient {
 }
 
 void main() {
+  test('report item keeps modifiers but excludes notes and unrelated data', () {
+    const text =
+        'Item Class: Amulets\nRarity: Rare\nTest\n--------\n+12 to Life';
+    expect(reportItem('$text\nNote: private message'), text);
+    expect(reportItem('$text\r\nПримечание: ~price 1 divine'), text);
+    expect(reportItem('private'), isNull);
+    expect(reportItem('$text\nPOESESSID=private'), isNull);
+    expect(
+      const BugReport(
+        'trade',
+        'Price check',
+        tradeRequest: {
+          'query': {'account': 'private'},
+        },
+      ).payload(false),
+      isNot(contains('attachments')),
+    );
+  });
+  testWidgets('Ritual PNG crops actual grid and log is cleaned', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final dir = Directory.systemTemp.createTempSync('exile-report-test-');
+      try {
+        final journal = Diagnostics(
+          File.fromUri(dir.uri.resolve('report.log')),
+        );
+        journal.event('start 0.5.0');
+        journal.event('trade HTTP 400 search rejected');
+        journal.event('trade Authorization: private');
+        journal.error(
+          'stash',
+          StateError('private'),
+          StackTrace.fromString(
+            '#0 test (file:///C:/Users/private/file.dart:1)',
+          ),
+        );
+        final pixels = Uint8List(1100 * 1151 * 4);
+        final frame = StashFrame(pixels, 1100, 1151);
+        final offset = ((135 + 150) * 1100 + 18 + 309) * 4;
+        pixels[offset] = 42;
+        final crop = gridCrop(
+          frame,
+          2048,
+          StashTab.favours,
+          const QuadLayout(309, 150, tab: StashTab.favours),
+          0,
+        )!;
+        expect([crop.width, crop.height], [672, 560]);
+        expect(crop.pixels.take(4), [42, 0, 0, 255]);
+        pixels[offset] = 0;
+        expect(crop.pixels.first, 42);
+        final result = await prepareReport(
+          _report,
+          crop.image,
+          'grid',
+          journal: journal,
+        );
+        expect(result.log, contains('start 0.5.0'));
+        expect(result.log, contains('trade HTTP 400'));
+        expect(result.log, isNot(contains('private')));
+        expect(result.log, contains('stash StateError'));
+        expect(base64Decode(result.png!).take(8), [
+          137,
+          80,
+          78,
+          71,
+          13,
+          10,
+          26,
+          10,
+        ]);
+        expect(result.payload(false)['attachments'], contains('diagnostics'));
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+  });
+  testWidgets('one click captures only the marked Flutter panel', (
+    tester,
+  ) async {
+    final sent = (await tester.runAsync(() async => Completer<BugReport>()))!;
+    final key = GlobalKey();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Column(
+            children: [
+              ReportSurface(
+                key: key,
+                child: const SizedBox(
+                  width: 168,
+                  height: 74,
+                  child: ColoredBox(color: Colors.blue),
+                ),
+              ),
+              const Text('outside panel'),
+              ReportBar(
+                report: () => _report,
+                details: 'test',
+                urgent: true,
+                surface: key,
+                journal: Diagnostics(
+                  File('test/fixtures/missing-log-exile-test'),
+                ),
+                send: (report, en) async {
+                  sent.complete(report);
+                  return (id: _id, expiresAt: DateTime.utc(2027));
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(sent.isCompleted, isFalse);
+    final action = tester
+        .widget<DeskButton>(
+          find.ancestor(
+            of: find.text('Отправить отчёт об ошибке'),
+            matching: find.byType(DeskButton),
+          ),
+        )
+        .action!;
+    await tester.runAsync(() async {
+      action();
+      final report = await sent.future.timeout(const Duration(seconds: 5));
+      final png = ByteData.sublistView(base64Decode(report.png!));
+      expect(png.getUint32(16), 168 * tester.view.devicePixelRatio);
+      expect(png.getUint32(20), 74 * tester.view.devicePixelRatio);
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('EC-$_id'), findsOneWidget);
+  });
   test(
     'one JSON POST, validates receipt, handles limits and refuses redirects',
     () async {

@@ -22,6 +22,7 @@ class StashEditor extends StatefulWidget {
     required this.tab,
     required this.onCancel,
     required this.onSave,
+    this.onChoose,
   });
   final List<String> choices;
   final List<String> Function(String) search;
@@ -33,6 +34,7 @@ class StashEditor extends StatefulWidget {
   final StashTab tab;
   final VoidCallback onCancel;
   final void Function(String, int) onSave;
+  final ValueChanged<String?>? onChoose;
   @override
   State<StashEditor> createState() => _StashEditorState();
 }
@@ -74,6 +76,7 @@ class _StashEditorState extends State<StashEditor> {
   }
 
   void _choose(String id) {
+    widget.onChoose?.call(id);
     setState(() => _id = id);
     _focus.requestFocus();
   }
@@ -143,6 +146,7 @@ class _StashEditorState extends State<StashEditor> {
                           _id = _results == null
                               ? widget.choices.singleOrNull
                               : null;
+                          widget.onChoose?.call(_id);
                         });
                       },
                       onSubmitted: (_) {

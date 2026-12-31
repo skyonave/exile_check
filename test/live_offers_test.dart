@@ -8,6 +8,8 @@ import 'package:exile_check/stash/offer_overlay.dart';
 import 'package:exile_check/stash/quad.dart';
 import 'package:exile_check/stash/reader.dart';
 import 'package:exile_check/stash/scanner.dart';
+import 'package:exile_check/services/bug_report.dart';
+import 'package:exile_check/services/diagnostics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -86,6 +88,41 @@ void main() {
     );
   });
 
+  testWidgets('overlay report is tied to one active page and deduplicated', (
+    tester,
+  ) async {
+    live.configure(ritual: true, vendor: false, currency: 'exalted');
+    await tester.pump();
+    addTearDown(live.dispose);
+    final id = live.reportId;
+    expect(id, greaterThan(0));
+    var sent = 0;
+    final log = Diagnostics(File('test/fixtures/missing-log-exile-test'));
+    Future<ReportReceipt> deliver(BugReport report, bool en) async {
+      sent++;
+      expect(report.category, 'ritual');
+      expect(report.recognition!['positions'].single['slot'], 5);
+      expect(report.recognition!['counts'], {'vaal': 1});
+      return (id: 'abcdef12-0000-4000-8000-0123456789ab', expiresAt: time);
+    }
+
+    await tester.runAsync(() async {
+      await live.report(id - 1, false, send: deliver, journal: log);
+      expect(sent, 0);
+      await Future.wait([
+        for (var i = 0; i < 2; i++)
+          live.report(id, false, send: deliver, journal: log),
+      ]);
+      await live.report(id, false, send: deliver, journal: log);
+      expect(sent, 1);
+      expect(live.reportStatus, 'EC-abcdef12');
+    });
+    roll++;
+    await tester.pump(poll);
+    expect(live.reportId, isNot(id));
+    expect(live.reportStatus, isEmpty);
+    live.dispose();
+  });
   test(
     'Ritual rounds only the displayed total, leaving vendor prices intact',
     () {
@@ -399,7 +436,7 @@ void main() {
         await OfferOverlay.paint(page, () => false, true);
         expect(calls, isEmpty);
         expect(frames, isEmpty);
-        await OfferOverlay.paint(page, () => true, false);
+        await OfferOverlay.paint(page, () => true, false, reportId: 37);
       });
       final border = frames.single.arguments as List;
       expect(border.sublist(0, 5), [42, 439, 677, 112, 56]);
@@ -411,7 +448,10 @@ void main() {
       expect(args[1], greaterThan(1024));
       expect(args[1] + args[3], lessThan(1340));
       expect((args[5] as Uint8List).length, args[3] * args[4] * 4);
-      expect(args.sublist(6), [2048, 1151, 108, 6, 171, 32]);
+      expect(args.sublist(6, 12), [2048, 1151, 108, 6, 171, 32]);
+      expect(args[12] + args[14], lessThanOrEqualTo(args[3]));
+      expect(args[13] + args[15], lessThanOrEqualTo(args[4]));
+      expect(args[16], 37);
       await OfferOverlay.clear();
       expect(frames.last.method, 'clear');
     },

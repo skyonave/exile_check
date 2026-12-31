@@ -25,6 +25,11 @@ class MarketError implements Exception {
     400,
     'Trade did not recognize the item base. Try turning off “Exact base”.',
   );
+  static const tooComplex = MarketError(
+    'Запрос слишком сложный для Trade. Сними часть фильтров.',
+    400,
+    'Trade query is too complex. Remove some filters.',
+  );
 
   static Future<MarketError> tradeRejection(Stream<List<int>> response) async {
     const fallback = MarketError(
@@ -48,11 +53,7 @@ class MarketError implements Exception {
           (message.startsWith('Запрос слишком сложный.') ||
               message.startsWith('Query is too complex.') ||
               message.startsWith('Query too complex.'))) {
-        return const MarketError(
-          'Запрос слишком сложный для Trade. Сними часть фильтров.',
-          400,
-          'Trade query is too complex. Remove some filters.',
-        );
+        return tooComplex;
       }
     } on FormatException {
       return fallback;

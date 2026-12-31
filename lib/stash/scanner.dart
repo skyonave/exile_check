@@ -10,6 +10,8 @@ import 'package:win32/win32.dart' as win;
 import '../catalog/trade_assets.dart';
 import '../services/artwork_bundle.dart';
 import '../services/diagnostics.dart';
+import '../services/report_image.dart';
+import 'scan_report.dart';
 import '../services/chat_bindings.dart';
 import 'reader.dart';
 import 'quad.dart';
@@ -43,24 +45,56 @@ class StashCapture {
   final int _width;
   final TransferableTypedData _pixels;
 
-  Future<StashScan> read({QuadIndex? index, Map<String, Uint8List>? icons}) =>
-      Isolate.run(() {
-        final frame = StashFrame(
-          _pixels.materialize().asUint8List(),
-          _width,
-          viewport.height,
-        );
-        if (layout?.hoveredOffer(frame) == true) throw StashError.tooltip;
-        final result = tab.grid
-            ? index!.read(frame, layout: layout)
-            : frame.read(icons!, tab: tab, dy: special?.dy ?? 0);
-        if (result == null) throw StashError.tab;
-        return (tab: tab, read: result);
-      });
+  ReportCrop? reportCrop;
+  Future<StashScan> read({
+    QuadIndex? index,
+    Map<String, Uint8List>? icons,
+  }) async {
+    final result = await Isolate.run(() {
+      final frame = StashFrame(
+        _pixels.materialize().asUint8List(),
+        _width,
+        viewport.height,
+      );
+      if (layout?.hoveredOffer(frame) == true) throw StashError.tooltip;
+      final decisions = <Map<String, Object>>[];
+      final result = tab.grid
+          ? index!.read(frame, layout: layout, decisions: decisions)
+          : frame.read(
+              icons!,
+              tab: tab,
+              dy: special?.dy ?? 0,
+              decisions: decisions,
+            );
+      if (result == null && layout == null && special == null) {
+        throw StashError.tab;
+      }
+      final crop = gridCrop(
+        frame,
+        viewport.width,
+        tab,
+        layout,
+        special?.dy ?? 0,
+      );
+      crop?.decisions.addAll(decisions);
+      return (read: result, crop: crop);
+    });
+    reportCrop = result.crop;
+    final read = result.read;
+    if (read == null) throw StashError.tab;
+    return (tab: tab, read: read);
+  }
 }
 
 // Manual and automatic scans can need the same index during its first load.
 class StashScanner {
+  ReportCrop? _lastCrop;
+  ReportCrop? takeReportCrop() {
+    final crop = _lastCrop;
+    _lastCrop = null;
+    return crop;
+  }
+
   StashViewport? viewport;
   QuadLayout? layout;
   int folderOffset = 0;
@@ -217,15 +251,20 @@ class StashScanner {
     TradeAssets currency,
     TradeAssets all,
   ) async {
-    final scan = capture.tab.grid
-        ? await capture.read(index: await prepareQuad(all))
-        : await capture.read(
-            icons: capture.needsIcons ? await _prepare(currency) : const {},
-          );
-    viewport = capture.viewport;
-    layout = capture.layout;
-    folderOffset = capture.special?.dy ?? 0;
-    return scan;
+    _lastCrop = null;
+    try {
+      final scan = capture.tab.grid
+          ? await capture.read(index: await prepareQuad(all))
+          : await capture.read(
+              icons: capture.needsIcons ? await _prepare(currency) : const {},
+            );
+      viewport = capture.viewport;
+      layout = capture.layout;
+      folderOffset = capture.special?.dy ?? 0;
+      return scan;
+    } finally {
+      _lastCrop = capture.reportCrop;
+    }
   }
 }
 

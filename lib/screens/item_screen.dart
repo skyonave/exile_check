@@ -96,7 +96,9 @@ class ItemScreenState extends State<ItemScreen> {
   Future<Quote?>? _quote;
   Results? _results;
   MarketError? _error;
+  MarketError? _pageError;
   int _revision = 0;
+  final _reportSurface = GlobalKey();
   Market get market => widget.market;
   int get _count => _visible.where((f) => f.enabled).length;
 
@@ -154,6 +156,7 @@ class ItemScreenState extends State<ItemScreen> {
     _hover?.cancel();
     ++_revision;
     _results = null;
+    _pageError = null;
     _error = null;
     _quote = null;
     _leagues = [];
@@ -421,6 +424,7 @@ class ItemScreenState extends State<ItemScreen> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _busy = true;
+      _pageError = null;
       _error = null;
       _results = null;
     });
@@ -458,6 +462,7 @@ class ItemScreenState extends State<ItemScreen> {
 
     _error = null;
     _results = null;
+    _pageError = null;
     _busy = false;
     widget.onTradeOpen?.call(false);
   });
@@ -493,8 +498,10 @@ class ItemScreenState extends State<ItemScreen> {
     }
     final item = check.item;
     final trade = _busy || _error != null || _results != null;
+    final error = _pageError ?? _error;
+    final failure = error is TradeFailure ? error : null;
     final stats = _results?.statIds.where(_tradeStat.hasMatch).take(24);
-    final code = switch (_error) {
+    final code = switch (error) {
       null => null,
       UnknownStat() => 'unknown_stat',
       AmbiguousPassive() => 'ambiguous_passive',
@@ -519,6 +526,9 @@ class ItemScreenState extends State<ItemScreen> {
           'corruption=${_corruption.name}',
         ],
         if (_busy) 'searching',
+        if (failure != null) 'phase=${failure.phase}',
+        if (_pageError != null) 'pagination=true',
+        if (failure?.reason case final reason?) 'reason=$reason',
         if (_results case final results?) ...[
           'total=${results.total}',
           'loaded=${results.lots.length}',
@@ -526,8 +536,40 @@ class ItemScreenState extends State<ItemScreen> {
         ],
       ].join('; '),
       error: code,
+      itemText: reportItem(item.raw),
+      league: market.league,
+      recognition: switch (error) {
+        UnknownStat(:final filter) => {
+          'source': 'unknown_stat',
+          'filter': filter.label,
+          'id': filter.id,
+        },
+        AmbiguousPassive(:final filter, :final options, :final names) => {
+          'source': 'ambiguous_passive',
+          'filter': filter.label,
+          'options': options,
+          'names': names,
+        },
+        _ => null,
+      },
+      tradeRequest: failure?.request ?? _results?.request,
     );
   }
+
+  bool get _tradeIssue =>
+      !widget.copyFailed &&
+      (_pageError != null || _error != null || _results?.hasListings == false);
+  Widget _reportButton() => ReportBar(
+    key: ValueKey((widget.check, widget.copyFailed, _revision)),
+    surface: _reportSurface,
+    urgent: _tradeIssue || widget.copyFailed || widget.error != null,
+    panel: !widget.copyFailed || widget.check == null,
+    report: _report,
+    details: context.tr(
+      'текст проверяемого предмета, запрос Trade и результат проверки',
+      'checked item text, Trade search request and price check status',
+    ),
+  );
 
   Widget _header(double width) => Container(
     height: 39,
@@ -1045,6 +1087,7 @@ class ItemScreenState extends State<ItemScreen> {
                     Expanded(
                       child: SizedBox.expand(child: _offers(snapshot.data)),
                     ),
+                    if (_tradeIssue) _reportButton(),
                   ],
                 ),
         ),
@@ -1110,6 +1153,11 @@ class ItemScreenState extends State<ItemScreen> {
         rates: rates,
         key: ObjectKey(result),
         more: result.more,
+        onPageError: (error) {
+          if (mounted && identical(_results, result) && error != _pageError) {
+            setState(() => _pageError = error);
+          }
+        },
         selected: {
           ...result.statIds,
           for (final f in _visible.where((f) => f.enabled && f.line == null))
@@ -1197,91 +1245,91 @@ class ItemScreenState extends State<ItemScreen> {
                   widget.onTradeOpen?.call(false);
                 }
               },
-              child: Material(
-                key: const ValueKey('editor'),
-                clipBehavior: Clip.antiAlias,
-                color: const Color(0xff14171d),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  side: const BorderSide(color: Color(0xff535965)),
-                ),
-                child: Column(
-                  children: [
-                    _header(editorWidth.toDouble()),
-                    if (widget.updates case final updates?)
-                      UpdateButton.banner(updates),
-                    if (widget.copyFailed && item != null)
-                      Text(
-                        context.tr(
-                          'Копирование не удалось. Показан предыдущий предмет.',
-                          'Copy failed. Showing the previous item.',
-                        ),
-                        style: const TextStyle(
-                          color: Colors.orangeAccent,
-                          fontSize: 14,
-                        ),
-                      ),
-                    if (item == null)
-                      Expanded(
-                        child: Center(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.inventory_2_outlined,
-                                  color: _gold,
-                                  size: 38,
-                                ),
-                                const SizedBox(height: 18),
-                                Text(
-                                  widget.error ??
-                                      context.tr(
-                                        'Наведи курсор на предмет и нажми ${widget.hotkey}',
-                                        'Hover over an item and press ${widget.hotkey}',
-                                      ),
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(fontSize: 16),
-                                ),
-                                const SizedBox(height: 10),
-                                TextButton(
-                                  onPressed: widget.onPaste,
-                                  child: Text(
-                                    context.tr(
-                                      'Вставить из буфера',
-                                      'Paste from clipboard',
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+              child: ReportSurface(
+                key: _reportSurface,
+                child: Material(
+                  key: const ValueKey('editor'),
+                  clipBehavior: Clip.antiAlias,
+                  color: const Color(0xff14171d),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    side: const BorderSide(color: Color(0xff535965)),
+                  ),
+                  child: Column(
+                    children: [
+                      _header(editorWidth.toDouble()),
+                      if (widget.updates case final updates?)
+                        UpdateButton.banner(updates),
+                      if (widget.copyFailed && item != null)
+                        Text(
+                          context.tr(
+                            'Копирование не удалось. Показан предыдущий предмет.',
+                            'Copy failed. Showing the previous item.',
+                          ),
+                          style: const TextStyle(
+                            color: Colors.orangeAccent,
+                            fontSize: 14,
                           ),
                         ),
-                      )
-                    else if (!gear) ...[
-                      _heading(item),
-                      Expanded(
-                        child: CurrencySummary(
-                          _rates,
-                          _quote!,
-                          item.value(Field.stack)?.toInt() ?? 1,
-                          widget.check!.asset?.id ??
-                              context.ui?.assets.forItem(item)?.id,
-                          key: ObjectKey(_quote),
+                      if (item == null)
+                        Expanded(
+                          child: Center(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.inventory_2_outlined,
+                                    color: _gold,
+                                    size: 38,
+                                  ),
+                                  const SizedBox(height: 18),
+                                  Text(
+                                    widget.error ??
+                                        context.tr(
+                                          'Наведи курсор на предмет и нажми ${widget.hotkey}',
+                                          'Hover over an item and press ${widget.hotkey}',
+                                        ),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(fontSize: 16),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextButton(
+                                    onPressed: widget.onPaste,
+                                    child: Text(
+                                      context.tr(
+                                        'Вставить из буфера',
+                                        'Paste from clipboard',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (!gear) ...[
+                        _heading(item),
+                        Expanded(
+                          child: CurrencySummary(
+                            _rates,
+                            _quote!,
+                            item.value(Field.stack)?.toInt() ?? 1,
+                            widget.check!.asset?.id ??
+                                context.ui?.assets.forItem(item)?.id,
+                            key: ObjectKey(_quote),
+                          ),
                         ),
-                      ),
-                    ] else
-                      Expanded(child: _editor(item)),
-                    ReportBar(
-                      key: ValueKey((widget.check, widget.copyFailed)),
-                      report: _report,
-                      details: context.tr(
-                        'тип предмета, параметры поиска и результат проверки',
-                        'item type, search settings and price check status',
-                      ),
-                    ),
-                  ],
+                      ] else
+                        Expanded(child: _editor(item)),
+                      if (!_tradeIssue ||
+                          !gear ||
+                          compact ||
+                          box.maxHeight < 410)
+                        _reportButton(),
+                    ],
+                  ),
                 ),
               ),
             );

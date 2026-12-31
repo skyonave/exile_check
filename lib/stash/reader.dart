@@ -227,6 +227,7 @@ extension ReadStash on StashFrame {
     Map<String, Uint8List> icons, {
     StashTab tab = StashTab.currency,
     int dy = 0,
+    List<Map<String, Object>>? decisions,
   }) {
     if (!valid || tab.grid) return null;
     final byPosition = trustPositions(tab, dy);
@@ -301,6 +302,32 @@ extension ReadStash on StashFrame {
         _ when tab == StashTab.currency => .86,
         _ => .75,
       };
+      final positioned = byPosition && fixed != null;
+      decisions?.add({
+        'slot': index,
+        'x': (x * scale).round(),
+        'y': (y * scale).round(),
+        'width': (w * scale).round(),
+        'height': (h * scale).round(),
+        'best': ?id,
+        'quantity': ?n,
+        if (!positioned) ...{
+          'score': score,
+          'threshold': threshold,
+          'scores': matches,
+        },
+        'decision': id == null
+            ? 'unmatched'
+            : !positioned && score < threshold
+            ? 'low_score'
+            : candidates.length != 1
+            ? 'ambiguous'
+            : n == null
+            ? 'quantity_unknown'
+            : positioned
+            ? 'position'
+            : 'matched',
+      });
       if (id == null ||
           ((!byPosition || fixed == null) && score < threshold) ||
           candidates.length != 1 ||

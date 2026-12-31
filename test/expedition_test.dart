@@ -12,6 +12,9 @@ import 'package:exile_check/screens/settings_panel.dart';
 import 'package:exile_check/screens/report_bar.dart';
 import 'package:exile_check/screens/ui.dart';
 import 'package:exile_check/services/shortcut.dart';
+import 'package:exile_check/services/bug_report.dart';
+import 'package:exile_check/services/diagnostics.dart';
+import 'package:exile_check/services/report_image.dart';
 import 'package:exile_check/services/update_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -320,6 +323,9 @@ void main() {
   var scans = 0, lookups = 0, shown = 0, cleared = 0;
   num? lastPrice;
   Scan? frame;
+  ReportCrop? crop;
+  final buttons = <(int, String)>[];
+  int? visibleId;
   final events = <String>[];
   bool noFrame = false, failDisplay = false;
   var languageMask = 3;
@@ -334,6 +340,9 @@ void main() {
     languageMask = 3;
     requests.clear();
     events.clear();
+    crop = null;
+    visibleId = null;
+    buttons.clear();
     frame = (window: 1, data: '55 541 1080\n243\t2x Divine Orb');
     exp = Expedition(
       assets: assets,
@@ -351,9 +360,17 @@ void main() {
         if (languageMask == 0) throw MissingOcr();
         if (noFrame) throw MissingFrame();
         if (frame?.data.startsWith('$prev ') == true) {
-          return (window: frame!.window, data: 'same');
+          return (scan: (window: frame!.window, data: 'same'), crop: null);
         }
-        return frame;
+        return frame == null ? null : (scan: frame!, crop: crop);
+      },
+      showReport: (page, width, id, status, current) async {
+        if (!current()) return;
+        visibleId = id;
+        buttons.add((id, status));
+      },
+      hideReport: () async {
+        visibleId = null;
       },
       quote: (items) async {
         lookups++;
@@ -371,6 +388,151 @@ void main() {
     );
   });
   tearDown(() => exp.dispose());
+
+  testWidgets('manual book button works even when all rewards have prices', (
+    tester,
+  ) async {
+    exp.configure(true, 'divine');
+    await tester.pump();
+    expect(exp.status, ExpeditionStatus.priced);
+    expect(buttons, [(visibleId, '')]);
+    expect(exp.recognition!['prices'], [
+      {'y': 243, 'total': 2, 'stale': false},
+    ]);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(buttons, hasLength(1));
+    frame = null;
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(visibleId, isNull);
+    exp.configure(false, 'divine');
+  });
+
+  testWidgets(
+    'manual report uses the OCR frame once and keeps unmatched positions',
+    (tester) async {
+      crop = ReportCrop(Uint8List.fromList([0, 24, 128, 255]), 1, 1, {
+        'viewportWidth': 1920,
+      });
+      frame = (
+        window: 1,
+        data: '58 541 1080\n243\t2x Divine Orb\n300\tunknown words',
+      );
+      exp.configure(true, 'divine');
+      await tester.pump();
+      final id = visibleId!;
+      expect(exp.partial, isTrue);
+      final sent = <BugReport>[];
+      final journal = Diagnostics(File('test/fixtures/missing-log-exile-test'));
+      Future<ReportReceipt> deliver(BugReport report, bool en) async {
+        sent.add(report);
+        return (id: 'abcdef12-0000-4000-8000-0123456789ab', expiresAt: time);
+      }
+
+      Future<void> click(int page) =>
+          exp.report(page, false, send: deliver, journal: journal);
+      await tester.runAsync(() async {
+        await click(id - 1);
+        expect(sent, isEmpty);
+        await Future.wait([click(id), click(id)]);
+        await click(id);
+      });
+      final report = sent.single;
+      expect(report.category, 'expedition');
+      expect(report.error, 'partial');
+      expect(report.png, startsWith('iVBOR'));
+      expect(report.description, contains('screenshot=rewards'));
+      expect(report.recognition!['rowY'], [243, 300]);
+      expect(report.recognition!['displayed'], 1);
+      expect(report.recognition!['unmatched'], 1);
+      expect(
+        report.payload(false).toString(),
+        isNot(contains('unknown words')),
+      );
+      expect(buttons.last, (id, 'EC-abcdef12'));
+      frame = (window: 1, data: '59 541 1080\n300\tunreadable');
+      crop = null;
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(exp.status, ExpeditionStatus.unknown);
+      expect(visibleId, isNotNull);
+      expect(visibleId, isNot(id));
+      expect(exp.reportCrop, isNull);
+      await tester.runAsync(() => click(id));
+      expect(sent, hasLength(1));
+      exp.configure(false, 'divine');
+    },
+  );
+
+  testWidgets(
+    'button survives missing OCR and no quotes but leaves a closed book',
+    (tester) async {
+      frame = (window: 1, data: 'missing 58 541 1080\n243\n300');
+      exp.configure(true, 'divine');
+      await tester.pump();
+      expect(exp.status, ExpeditionStatus.noOcr);
+      expect(visibleId, isNotNull);
+      expect(exp.recognition!['unmatched'], 2);
+      pending = Completer()..complete({});
+      frame = (window: 1, data: '59 541 1080\n300\t2x Divine Orb');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(exp.status, ExpeditionStatus.noPrices);
+      expect(visibleId, isNotNull);
+      expect(exp.recognition!['quotes'], [
+        {'id': 'divine', 'missing': true},
+      ]);
+      frame = (window: 1, data: '');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(visibleId, isNull);
+      expect(exp.recognition, isNull);
+      exp.configure(false, 'divine');
+    },
+  );
+
+  testWidgets(
+    'report overlay sits above the first price and ignores outdated paints',
+    (tester) async {
+      const channel = MethodChannel('exile_check/book_report');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final frames = <List>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'paint');
+        frames.add(call.arguments as List);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.runAsync(() async {
+        for (final height in [500, 720, 1080, 1440, 2160]) {
+          final page = parsePage((
+            window: 1,
+            data: '56 420 $height\n170',
+          ), reader);
+          for (final current in [true, false]) {
+            await PriceOverlay.paintReport(
+              page,
+              height * 16 ~/ 9,
+              15,
+              '',
+              false,
+              () => current,
+            );
+          }
+        }
+      });
+      expect(frames, hasLength(5));
+      for (final args in frames) {
+        final h = args[7] as int;
+        expect(args, hasLength(9));
+        expect(args[8], 15);
+        expect(args[1] + args[3], lessThanOrEqualTo(args[6]));
+        expect(args[2], greaterThanOrEqualTo(0));
+        expect(
+          args[2] + args[4],
+          lessThanOrEqualTo(h ~/ 9 - (17 * (h / 1080).clamp(.85, 2.5)).floor()),
+        );
+        expect((args[5] as Uint8List).length, args[3] * args[4] * 4);
+      }
+    },
+  );
 
   testWidgets('price and display failures are distinct from capture errors', (
     tester,

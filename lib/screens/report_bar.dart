@@ -1,22 +1,46 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import '../services/bug_report.dart';
+import '../services/diagnostics.dart';
+import '../services/report_image.dart';
 import 'desktop.dart';
 import 'ui.dart';
+
+class _PanelLayer extends RenderRepaintBoundary {}
+
+/// Never walk up to an arbitrary layer (it could include nearby listings).
+class ReportSurface extends SingleChildRenderObjectWidget {
+  const ReportSurface({super.key, required super.child});
+  @override
+  RenderRepaintBoundary createRenderObject(BuildContext context) =>
+      _PanelLayer();
+}
 
 class ReportBar extends StatefulWidget {
   const ReportBar({
     super.key,
     required this.report,
     required this.details,
-    this.caption,
+    this.urgent = false,
+    this.surface,
+    this.crop,
+    this.rewards = false,
+    this.panel = true,
     this.send = sendBugReport,
+    this.journal,
   });
 
   final BugReport Function() report;
+  final Diagnostics? journal;
   final String details;
-  final String? caption;
+  final bool urgent;
+  final GlobalKey? surface;
+  final ReportCrop? crop;
+  final bool rewards;
+  final bool panel;
   final Future<ReportReceipt> Function(BugReport, bool) send;
 
   @override
@@ -24,6 +48,86 @@ class ReportBar extends StatefulWidget {
 }
 
 class _ReportBarState extends State<ReportBar> {
+  bool _includeImage = true;
+  _PanelLayer? get _layer => widget.surface == null
+      ? context.findAncestorRenderObjectOfType<_PanelLayer>()
+      : widget.surface?.currentContext?.findRenderObject() as _PanelLayer?;
+  bool get _hasImage => widget.crop != null || widget.panel;
+
+  Future<ui.Image> _capture() {
+    if (widget.crop case final crop?) return crop.image();
+    final panel = _layer!;
+    return panel.toImage(pixelRatio: View.of(context).devicePixelRatio);
+  }
+
+  Future<void> _preview() async {
+    final t = context.tr;
+    ByteData? bytes;
+    if (_hasImage) {
+      final image = await _capture();
+      try {
+        bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        image.dispose();
+      }
+    }
+    final png = bytes == null ? null : Uint8List.sublistView(bytes);
+    final log = await (widget.journal ?? diagnostics).reportLog();
+    if (!mounted) return;
+    final include = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        insetPadding: const EdgeInsets.all(8),
+        title: Text(t('Вложения', 'Attachments')),
+        content: SizedBox(
+          width: 600,
+          height: 500,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (png != null)
+                  InteractiveViewer(
+                    maxScale: 8,
+                    child: Image.memory(png, fit: BoxFit.contain),
+                  ),
+                if (log != null)
+                  ExpansionTile(
+                    title: const Text('diagnostics.log'),
+                    children: [
+                      SelectableText(
+                        log,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'Consolas',
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  Text(t('Журнал пуст', 'No log available')),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (png != null)
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('Без снимка', 'Exclude')),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              png != null ? t('Приложить', 'Include') : t('Закрыть', 'Close'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (mounted && include != null) setState(() => _includeImage = include);
+  }
+
   bool _sending = false, _failed = false, _copied = false;
   ReportReceipt? _receipt;
   Timer? _limit;
@@ -42,7 +146,23 @@ class _ReportBarState extends State<ReportBar> {
       _failed = false;
     });
     try {
-      _receipt = await widget.send(widget.report(), context.en);
+      final en = context.en;
+      final report = widget.report();
+      final send = widget.send;
+      final capture = _includeImage && _hasImage;
+      final ready = !widget.panel || _layer != null || widget.crop != null
+          ? await prepareReport(
+              report,
+              capture ? _capture : null,
+              !_includeImage
+                  ? 'excluded'
+                  : widget.crop != null
+                  ? (widget.rewards ? 'rewards' : 'grid')
+                  : 'panel',
+              journal: widget.journal,
+            )
+          : report;
+      _receipt = await send(ready, en);
     } on ReportLimit catch (e) {
       if (!mounted) return;
       _retryAt = DateTime.now().add(e.delay);
@@ -61,15 +181,22 @@ class _ReportBarState extends State<ReportBar> {
     final retry = _retryAt;
     const muted = Color(0xffaeb7c5);
     const success = Color(0xff88dac4);
+    final urgent = widget.urgent;
+    final shot = _includeImage && _hasImage;
+    final included = shot
+        ? widget.crop == null
+              ? t('снимок панели', 'panel image')
+              : widget.rewards
+              ? t('снимок наград', 'rewards image')
+              : t('снимок сетки', 'grid image')
+        : t('без снимка', 'no image');
     final notice = t(
-      'Нажатие отправит разработчику версию, язык и ${widget.details}. '
-          'Без скриншотов, буфера обмена и логов. Хранение 30 дней.',
-      'Click to send the developer your app version, language and ${widget.details}. '
-          'No screenshots, clipboard or logs. Stored for 30 days.',
+      'Отправить разработчику версию, язык, ${widget.details} и очищенный журнал. Вложение — $included. Хранение 30 дней.',
+      'Send the developer your version, language, ${widget.details} and sanitized log. Attachment — $included. Stored for 30 days.',
     );
     return Container(
       height: 32,
-      color: const Color(0xff1d2027),
+      color: urgent ? const Color(0xff3b2b21) : const Color(0xff1d2027),
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
@@ -116,6 +243,22 @@ class _ReportBarState extends State<ReportBar> {
               tip: t('Скрыть номер', 'Dismiss'),
             ),
           ] else ...[
+            DeskButton(
+              Icon(
+                !_hasImage
+                    ? Icons.description_outlined
+                    : shot
+                    ? Icons.image_outlined
+                    : Icons.hide_image_outlined,
+                size: 16,
+                color: muted,
+              ),
+              _sending ? null : _preview,
+              tip: t(
+                'Посмотреть вложения',
+                'Preview attachments',
+              ),
+            ),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(left: 6),
@@ -124,8 +267,9 @@ class _ReportBarState extends State<ReportBar> {
                       ? t('Нет подтверждения', 'Delivery unconfirmed')
                       : retry != null
                       ? '${t("Повтор после", "Retry after")} ${TimeOfDay.fromDateTime(retry).format(context)}'
-                      : widget.caption ??
-                            t('Диагностика · 30 дней', 'Diagnostics · 30 days'),
+                      : shot
+                      ? t('Снимок и журнал', 'Image + log')
+                      : t('Журнал', 'Log'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -137,28 +281,44 @@ class _ReportBarState extends State<ReportBar> {
                 ),
               ),
             ),
-            DeskButton(
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _sending ? Icons.hourglass_top : Icons.bug_report_outlined,
-                    size: 17,
-                    color: muted,
+            Flexible(
+              flex: 2,
+              child: DeskButton(
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _sending
+                            ? Icons.hourglass_top
+                            : Icons.bug_report_outlined,
+                        size: 17,
+                        color: muted,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        _sending
+                            ? t('Отправка…', 'Sending…')
+                            : _failed
+                            ? t('Повторить отправку', 'Retry report')
+                            : urgent
+                            ? t(
+                                'Отправить отчёт об ошибке',
+                                'Report this issue',
+                              )
+                            : t('Отправить отчёт', 'Send bug report'),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: urgent ? const Color(0xffffd78e) : null,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 5),
-                  Text(
-                    _sending
-                        ? t('Отправка…', 'Sending…')
-                        : _failed
-                        ? t('Повторить отправку', 'Retry report')
-                        : t('Отправить отчёт', 'Send bug report'),
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ],
+                ),
+                _sending || retry != null ? null : _submit,
+                tip: notice,
               ),
-              _sending || retry != null ? null : _submit,
-              tip: notice,
             ),
           ],
         ],

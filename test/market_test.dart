@@ -896,9 +896,31 @@ Item Level: 82''';
           return const Reply({'id': 'test', 'total': 0, 'result': []});
         }),
       );
-      await trade.search(check, 'Standard', [level], exactBase: true);
+      final result = await trade.search(check, 'Standard', [
+        level,
+      ], exactBase: true);
+      expect(result.request!['query']['type'], 'Ultimate Life Flask');
     },
   );
+  test('400 retains the actual rejected Trade body and phase', () async {
+    Json? sent;
+    final trade = Trade(
+      cache((url, {body, etag}) async {
+        sent = body;
+        throw MarketError.tooComplex;
+      }),
+    );
+    try {
+      await trade.search(fixture('body'), 'Standard', [], exactBase: true);
+      fail('Expected rejection');
+    } on TradeFailure catch (error) {
+      expect(sent, isNotNull);
+      expect(error.request, sent);
+      expect(error.status, 400);
+      expect(error.reason, 'query_too_complex');
+      expect(error.phase, 'search');
+    }
+  });
   test(
     'Trade rejection distinguishes unknown bases without echoing response text',
     () async {

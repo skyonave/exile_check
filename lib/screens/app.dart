@@ -81,11 +81,14 @@ class _AppState extends State<App> with WindowListener {
     league: () => _market.league,
     present: _labels.paint,
     clear: _labels.clear,
+    showReport: (page, width, id, status, current) =>
+        PriceOverlay.paintReport(page, width, id, status, _en, current),
+    hideReport: PriceOverlay.clearReport,
   );
   bool _menu = false, _along = false, _menuBound = false;
   ShortcutTarget _target = ShortcutTarget.item;
   final _scanner = StashScanner();
-  late final _offers = LiveOffers(
+  late final LiveOffers _offers = LiveOffers(
     scan: (enabled, previous) =>
         scanOffers(enabled, previous, marks: StashHighlight.activeMarks),
     catalog: _loadCatalog,
@@ -94,7 +97,13 @@ class _AppState extends State<App> with WindowListener {
     quote: _market.rewards,
     rates: _market.rates,
     league: () => _market.league,
-    paint: (page, current) => OfferOverlay.paint(page, current, _en),
+    paint: (page, current) => OfferOverlay.paint(
+      page,
+      current,
+      _en,
+      reportId: _offers.reportId,
+      reportStatus: _offers.reportStatus,
+    ),
     clear: OfferOverlay.clear,
     visible: OfferOverlay.visible,
   );
@@ -519,11 +528,19 @@ class _AppState extends State<App> with WindowListener {
   @override
   void initState() {
     super.initState();
-    OfferOverlay.onCurrency((unit) {
-      if (mounted && !_menu && unit != _expedition.currency) {
-        _configure(_expedition.enabled, unit);
-      }
+    PriceOverlay.onReport((id) {
+      if (mounted && !_menu) unawaited(_expedition.report(id, _en));
     });
+    OfferOverlay.onCurrency(
+      (unit) {
+        if (mounted && !_menu && unit != _expedition.currency) {
+          _configure(_expedition.enabled, unit);
+        }
+      },
+      onReport: (id) {
+        if (mounted && !_menu) unawaited(_offers.report(id, _en));
+      },
+    );
     try {
       if (_displayFile.existsSync()) {
         final saved = _displayFile.readAsStringSync().trim();
@@ -643,6 +660,7 @@ class _AppState extends State<App> with WindowListener {
     widget.updates.snapshot = null;
     _scanRequests.dispose();
     OfferOverlay.onCurrency(null);
+    PriceOverlay.onReport(null);
     _offers.dispose();
     _expedition.dispose();
     if (_menuBound) hotKeyManager.unregister(_menuKey);
@@ -926,6 +944,7 @@ class _AppState extends State<App> with WindowListener {
             assets: _quadAssets!,
             league: _market.league,
             scan: _scanStash,
+            takeReportCrop: _scanner.takeReportCrop,
             scanRequests: _scanRequests,
             highlight: (slot, tab) => unawaited(
               StashHighlight.show(

@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:exile_check/market/filters.dart';
 import 'package:exile_check/market/market.dart';
+import 'package:exile_check/market/market_http.dart';
 import 'package:exile_check/market/ninja.dart';
 import 'package:exile_check/market/price_check.dart';
 import 'package:exile_check/market/trade.dart';
@@ -304,6 +305,8 @@ void main() {
     await tester.pumpAndSettle();
     final bar = tester.widget<ReportBar>(find.byType(ReportBar));
     expect(bar.report().error, 'copy_failed');
+    expect(bar.report().itemText, isNull);
+    expect(bar.panel, isFalse);
     expect(bar.report().description, isNot(contains('rarity')));
     await show(tester, null);
     final empty = tester.widget<ReportBar>(find.byType(ReportBar));
@@ -514,6 +517,44 @@ void main() {
     },
   );
 
+  testWidgets(
+    '400 report shows the checked item and failed POST until filters change',
+    (tester) async {
+      await show(tester, 'body');
+      await tester.tap(find.text('+53 к максимуму здоровья'));
+      await tester.pumpAndSettle();
+      final pending = market.pending = Completer<Results>();
+      await tester.tap(find.byKey(const ValueKey('submit')));
+      await tester.pump();
+      const body = {
+        'query': {'type': 'Test Armour'},
+      };
+      pending.completeError(
+        TradeFailure(MarketError.unknownBase, body, 'search'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Отправить отчёт об ошибке'), findsOneWidget);
+      final bar = tester.widget<ReportBar>(find.byType(ReportBar));
+      final report = bar.report();
+      expect(report.error, 'trade_400');
+      expect(report.description, contains('reason=unknown_base'));
+      expect(report.payload(false)['attachments'], {
+        'itemText': sample('body').item.raw.trim(),
+        'tradeRequest': body,
+      });
+      expect(
+        tester
+            .getRect(find.byType(ReportBar))
+            .overlaps(tester.getRect(find.byKey(const ValueKey('editor')))),
+        isFalse,
+      );
+      await tester.tap(find.text('+53 к максимуму здоровья'));
+      await tester.pumpAndSettle();
+      final edited = tester.widget<ReportBar>(find.byType(ReportBar)).report();
+      expect(edited.tradeRequest, isNull);
+      expect(edited.error, isNull);
+    },
+  );
   testWidgets('choosing a passive retries the same search with its exact ID', (
     tester,
   ) async {
@@ -570,11 +611,11 @@ void main() {
     expect(report.description, contains('explicit.stat_123'));
     expect(report.description, isNot(contains('unrelated private text')));
     expect(report.description, contains('filters=2/'));
+    expect(report.itemText, contains('+53(40-59) к максимуму здоровья'));
+    expect(report.itemText, startsWith('Класс предмета'));
     for (final sensitive in [
       'Лавка',
       'Пробный лот',
-      'здоровья',
-      'Класс предмета',
     ]) {
       expect(report.payload(false).toString(), isNot(contains(sensitive)));
     }

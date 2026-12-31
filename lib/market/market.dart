@@ -118,7 +118,7 @@ class LiveMarket implements Market {
       if (error.status != null) {
         final item = check.item;
         diagnostics.event(
-          'trade HTTP ${error.status}${error == MarketError.unknownBase ? ' unknown-base' : ''} '
+          'trade HTTP ${error.status}${error is TradeFailure ? ' ${error.phase} ${error.reason ?? "failed"}' : ''} '
           '${item.english ? 'en' : 'ru'} ${item.rarity.name} exact=$exactBase '
           'ilvl=${item.itemLevel} sockets=${item.sockets.length}',
         );

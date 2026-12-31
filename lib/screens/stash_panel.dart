@@ -5,6 +5,8 @@ import '../market/ninja.dart';
 import '../parser/lexicon.dart' show keyOf;
 import '../services/diagnostics.dart';
 import '../services/bug_report.dart';
+import '../services/report_image.dart';
+import '../stash/scan_report.dart';
 import 'report_bar.dart';
 import '../stash/reader.dart';
 import '../stash/scanner.dart';
@@ -32,8 +34,10 @@ class StashPanel extends StatefulWidget {
     required this.assets,
     this.highlight,
     this.scanRequests,
+    this.takeReportCrop,
   });
   final Listenable? scanRequests;
+  final ReportCrop? Function()? takeReportCrop;
   final void Function(List<StashSlot>, StashTab tab)? highlight;
   final VoidCallback onBack, onDrag, onClose;
   final File Function(StashTab tab) file;
@@ -58,6 +62,9 @@ class _StashPanelState extends State<StashPanel> {
   StashError? _error;
   int _revision = 0;
   StashTab? _liveTab;
+  ReportCrop? _crop;
+  StashRead? _original;
+  final _choices = <StashTab, Map<int, Map<String, dynamic>>>{};
   Object? _shown;
   bool _pinned = false;
 
@@ -190,6 +197,9 @@ class _StashPanelState extends State<StashPanel> {
     if (_editing != null) _cancelEdit();
     _highlight(null);
     _liveTab = null;
+    widget.takeReportCrop?.call();
+    _crop = null;
+    _original = null;
     setState(() {
       _reading = true;
       _error = null;
@@ -198,8 +208,12 @@ class _StashPanelState extends State<StashPanel> {
       final result = await widget.scan();
       if (!mounted) return;
       _liveTab = result.tab;
+      _crop = widget.takeReportCrop?.call();
+      _original = result.read;
+      _choices.remove(result.tab);
       _replace(StashSnapshot(DateTime.now(), result.read), tab: result.tab);
     } on StashError catch (e) {
+      _crop = widget.takeReportCrop?.call();
       _error = e;
     } catch (e, st) {
       diagnostics.error('stash', e, st);
@@ -291,6 +305,14 @@ class _StashPanelState extends State<StashPanel> {
         for (final a in widget.assets.all)
           if (a.id.startsWith('bloodvial-of-')) a.id,
     }.toList();
+    if (slot != null) {
+      (_choices[_tab] ??= {})[slot.slot] = {
+        'slot': slot.slot,
+        'suggested': options,
+        'count': slot.count,
+        'candidates': slot.candidates,
+      };
+    }
     setState(() => _editing = (choices: options, count: count, slot: slot));
   }
 
@@ -325,7 +347,20 @@ class _StashPanelState extends State<StashPanel> {
       icon: _icon,
       tab: _tab,
       onCancel: _cancelEdit,
+      onChoose: (id) {
+        if (edit.slot case final slot?) {
+          final review = _choices[_tab]![slot.slot]!;
+          if (id == null) {
+            review.remove('picked');
+          } else {
+            review['picked'] = id;
+          }
+        }
+      },
       onSave: (id, n) {
+        if (edit.slot case final slot?) {
+          _choices[_tab]![slot.slot]!.addAll({'selected': id, 'quantity': n});
+        }
         _cancelEdit();
         _replace(_snapshot!.correct(id, n, slot: edit.slot), tab: _tab);
       },
@@ -397,7 +432,79 @@ class _StashPanelState extends State<StashPanel> {
       if (pending.isNotEmpty)
         t('Пропущено · ${pending.length}', 'Skipped · ${pending.length}'),
     ];
-    return Material(
+    final issue =
+        error != null ||
+        pending.isNotEmpty ||
+        _editing != null ||
+        (_choices[_tab]?.isNotEmpty ?? false) ||
+        (!_pricing && missing > 0);
+    final crop = (_tab == _liveTab || error != null) && !_reading
+        ? _crop
+        : null;
+    final report = ReportBar(
+      key: ValueKey((_tab, snapshot, _error, _reading, _editing?.slot?.slot)),
+      urgent: issue,
+      panel:
+          _editing == null && (_error == null || snapshot == null) && !_reading,
+      crop: crop,
+      details: t(
+        'результат сканирования, ячейки, варианты и выбор',
+        'scan result, slots, candidates and selections',
+      ),
+      report: () {
+        if (_error != null || _reading || snapshot == null) {
+          return BugReport(
+            'stash',
+            _reading ? 'Scan in progress' : 'No current scan',
+            error: _error?.name,
+            league: widget.league,
+            recognition: crop == null
+                ? null
+                : {
+                    'grid': crop.geometry,
+                    'decisions': crop.decisions,
+                    'source': 'failed',
+                  },
+          );
+        }
+        return BugReport(
+          switch (_tab) {
+            StashTab.favours => 'ritual',
+            StashTab.vendor => 'vendor',
+            _ => 'stash',
+          },
+          [
+            _tab == _liveTab ? 'Live scan' : 'Saved scan',
+            'types=${counts.length}',
+            'pending=${pending.length}',
+            if (pending.isNotEmpty)
+              'slots=${pending.take(32).map((p) => p.slot).join(",")}',
+            if (_pricing) 'pricing' else 'unpriced=$missing',
+            if (stale) 'stale',
+          ].join('; '),
+          tab: _tab.name,
+          league: widget.league,
+          recognition: {
+            ...recognitionData(
+              _tab == _liveTab ? _original! : snapshot.read,
+              crop,
+            ),
+            if (_choices[_tab] case final reviews?)
+              'reviewed': [
+                for (final row in reviews.values) {...row},
+              ],
+            'activeSlot': ?_editing?.slot?.slot,
+            'currentCounts': counts,
+            'currency': _currency,
+            if (!_pricing)
+              'prices': {for (final row in summary.rows) row.id: row.unit},
+            'scanTime': snapshot.time.toUtc().toIso8601String(),
+            'source': _tab == _liveTab ? 'live' : 'saved',
+          },
+        );
+      },
+    );
+    final panel = Material(
       color: const Color(0xff14171d),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
@@ -470,6 +577,7 @@ class _StashPanelState extends State<StashPanel> {
                 style: const TextStyle(color: Color(0xffffb598)),
               ),
             ),
+          if (error != null) report,
           if (snapshot == null)
             Expanded(
               child: Center(
@@ -563,9 +671,13 @@ class _StashPanelState extends State<StashPanel> {
                   ),
                 ),
             ],
+            if (issue && error == null) report,
             Container(
               color: const Color(0xff222932),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 5,
+              ),
               child: DefaultTextStyle(
                 style: const TextStyle(color: _muted, fontSize: 13),
                 child: _columns(
@@ -654,45 +766,11 @@ class _StashPanelState extends State<StashPanel> {
                     ),
             ),
           ],
-          ReportBar(
-            key: ValueKey((_tab, snapshot, _error, _reading)),
-            caption: _tab.grid
-                ? 'poe.ninja   ·   ${widget.league}   ·   ${t("Уники без роллов", "Base unique prices")}'
-                : 'poe.ninja    ·    ${widget.league}',
-            details: t(
-              'тип вкладки, результат сканирования и номера пропущенных ячеек',
-              'tab type, scan status and skipped slot numbers',
-            ),
-            report: () {
-              if (_error != null || _reading || snapshot == null) {
-                return BugReport(
-                  'stash',
-                  _reading ? 'Scan in progress' : 'No current scan',
-                  error: _error?.name,
-                );
-              }
-              return BugReport(
-                switch (_tab) {
-                  StashTab.favours => 'ritual',
-                  StashTab.vendor => 'vendor',
-                  _ => 'stash',
-                },
-                [
-                  _tab == _liveTab ? 'Live scan' : 'Saved scan',
-                  'types=${counts.length}',
-                  'pending=${pending.length}',
-                  if (pending.isNotEmpty)
-                    'slots=${pending.take(32).map((p) => p.slot).join(",")}',
-                  if (_pricing) 'pricing' else 'unpriced=$missing',
-                  if (stale) 'stale',
-                ].join('; '),
-                tab: _tab.name,
-              );
-            },
-          ),
+          if (!issue || (snapshot == null && error == null)) report,
         ],
       ),
     );
+    return ReportSurface(child: panel);
   }
 
   Widget _columns(

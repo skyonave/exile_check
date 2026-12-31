@@ -231,7 +231,51 @@ class SettingsPanel extends StatelessWidget {
       () => onBind(target),
       tip: t('Изменить сочетание клавиш', 'Change shortcut'),
     );
-    return Material(
+    bool scanIssue() =>
+        expedition.partial ||
+        switch (expedition.status) {
+          ExpeditionStatus.off ||
+          ExpeditionStatus.reading ||
+          ExpeditionStatus.waiting ||
+          ExpeditionStatus.priced => false,
+          _ => true,
+        };
+    Widget report() => ReportBar(
+      urgent: updates.failed || scanIssue(),
+      key: ValueKey((expedition.status, updates.stage, expedition.recognition)),
+      crop: updates.failed ? null : expedition.reportCrop,
+      rewards: true,
+      details: t(
+        'состояние сканеров, обновления и код последней ошибки сеанса',
+        'scanner and update status, plus the last error code of this session',
+      ),
+      report: () => BugReport(
+        updates.failed
+            ? 'update'
+            : expedition.enabled
+            ? 'expedition'
+            : 'other',
+        [
+          'Menu',
+          'expedition=${expedition.status.name}',
+          'ritual=$ritual',
+          'vendor=$vendor',
+          if (diagnostics.lastErrorCode case final code?) 'lastError=$code',
+          if (updates.failed || updates.installing)
+            'update=${updates.stage.name}',
+        ].join('; '),
+        league: league,
+        recognition: updates.failed ? null : expedition.recognition,
+        error: updates.failed
+            ? 'update_failed'
+            : expedition.partial
+            ? 'partial'
+            : scanIssue()
+            ? expedition.status.name
+            : null,
+      ),
+    );
+    final panel = Material(
       clipBehavior: Clip.antiAlias,
       color: const Color(0xff14171d),
       shape: RoundedRectangleBorder(
@@ -393,7 +437,9 @@ class SettingsPanel extends StatelessWidget {
                               ],
                             ),
                           ),
-                          section(t('Автоматические цены', 'Automatic prices')),
+                          section(
+                            t('Автоматические цены', 'Automatic prices'),
+                          ),
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 5),
                             child: Row(
@@ -478,8 +524,8 @@ class SettingsPanel extends StatelessWidget {
                                     )
                                   : ritual || vendor
                                   ? t(
-                                      'Цены появятся после закрытия меню. Кадры остаются на ПК.',
-                                      'Close settings to see prices. Frames stay on this PC.',
+                                      'Цены появятся после закрытия меню.',
+                                      'Close settings to see prices.',
                                     )
                                   : status,
                               style: TextStyle(
@@ -496,34 +542,14 @@ class SettingsPanel extends StatelessWidget {
               },
             ),
           ),
-          ReportBar(
-            caption: 'poe.ninja    ·    $league',
-            details: t(
-              'состояние сканеров, обновления и код последней ошибки сеанса',
-              'scanner and update status, plus the last error code of this session',
-            ),
-            report: () => BugReport(
-              updates.failed
-                  ? 'update'
-                  : expedition.enabled
-                  ? 'expedition'
-                  : 'other',
-              [
-                'Menu',
-                'expedition=${expedition.status.name}',
-                'ritual=$ritual',
-                'vendor=$vendor',
-                if (diagnostics.lastErrorCode case final code?)
-                  'lastError=$code',
-                if (updates.failed || updates.installing)
-                  'update=${updates.stage.name}',
-              ].join('; '),
-              error: updates.failed ? 'update_failed' : null,
-            ),
+          ListenableBuilder(
+            listenable: Listenable.merge([expedition, updates]),
+            builder: (_, _) => report(),
           ),
         ],
       ),
     );
+    return ReportSurface(child: panel);
   }
 }
 
