@@ -163,14 +163,16 @@ class CurrencySummary extends StatelessWidget {
               for (final id in ['exalted', 'chaos', 'divine'])
                 if (id != currency &&
                     (data?.perDiv[id] != null || id == price.currency))
-                  _row(
-                    context,
-                    id,
-                    own == null || data?.perDiv[id] == null
-                        ? id == price.currency
-                              ? price.value
-                              : data?.convert(price, id)
-                        : data!.perDiv[id]! / own,
+                  Flexible(
+                    child: _row(
+                      context,
+                      id,
+                      own == null || data?.perDiv[id] == null
+                          ? id == price.currency
+                                ? price.value
+                                : data?.convert(price, id)
+                          : data!.perDiv[id]! / own,
+                    ),
                   ),
             ],
           ),

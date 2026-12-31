@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="174" height="40" viewBox="0 0 174 40">
+  <title>Windows x64 portable archive</title>
+  <rect x=".5" y=".5" width="173" height="39" rx="7" fill="#202630" stroke="#535c68"/>
+  <g fill="none" stroke="#edc886" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M16 12h17v4H16zm1.5 4v12h14V16M22 20h5"/>
+  </g>
+  <g font-family="Segoe UI,DejaVu Sans,sans-serif" fill="#f2f4f7">
+    <text x="44" y="25" font-size="14" font-weight="bold">Portable</text>
+    <text x="126" y="25" font-size="13" fill="#c0c9d6">.zip</text>
+  </g>
+  <path stroke="#535c68" d="M116 10v20"/>
+</svg>

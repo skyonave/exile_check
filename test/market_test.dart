@@ -22,6 +22,90 @@ void main() {
 
   PriceCheck fixture(String name) =>
       parse(File('test/fixtures/$name.ru.txt').readAsStringSync());
+  test(
+    'T15 uses map totals independently of ilvl, monster level and affixes',
+    () {
+      final check = fixture('waystone');
+      expect(check.ninjaOnly, isFalse);
+      final item = check.item;
+      final fs = Criterion.from(item);
+      Json query() => buildQuery(item, item.baseType!, fs, null)['query'];
+      expect(query().containsKey('type'), isFalse);
+      expect(query()['filters']['type_filters']['filters'], {
+        'category': {'option': 'map.waystone'},
+        'rarity': {'option': 'rare'},
+      });
+      expect(query()['filters']['map_filters']['filters'], {
+        'map_tier': {'min': 15, 'max': 15},
+        'map_iir': {'min': 12},
+        'map_magic_monsters': {'min': 13},
+      });
+      expect(query()['stats'][0]['filters'], isEmpty);
+      expect(fs.where((f) => f.section == FilterSection.affixes), hasLength(4));
+      for (final f in fs.where((f) => f.group == 'map_filters')) {
+        f.enabled = true;
+      }
+      fs.firstWhere((f) => f.id == 'map_iir')
+        ..min = '10'
+        ..max = '25';
+      fs.firstWhere((f) => f.id == 'map_magic_monsters').enabled = false;
+      expect(query()['filters']['map_filters']['filters'], {
+        'map_tier': {'min': 15, 'max': 15},
+        'map_iir': {'min': 10, 'max': 25},
+        'map_packsize': {'min': 17},
+        'map_bonus': {'min': 60},
+        'map_revives': {'min': 2},
+      });
+      fs.firstWhere((f) => f.id == 'map_tier').min = '0';
+      expect(query, throwsA(isA<MarketError>()));
+    },
+  );
+
+  test(
+    'magic waystone tier survives affixes and an explicit tier takes precedence',
+    () {
+      const raw = '''Item Class: Waystones
+Rarity: Magic
+Bitter Waystone (Tier 4) of Fire
+--------
+Monster Level: 68
+Monster Rarity: +25% (augmented)
+Monster Effectiveness: +28%
+Item Rarity: +65%
+Monster Pack Size: +10%
+Revives Available: 0
+Waystone Drop Chance: +95%
+--------
+Item Level: 82''';
+      final item = parse(raw).item;
+      final fs = Criterion.from(item);
+      expect(fs.first.range, {'min': 4, 'max': 4});
+      for (final f in fs.where((f) => f.group == 'map_filters')) {
+        f.enabled = true;
+      }
+      final query = buildQuery(item, item.title, fs, null)['query'];
+      expect(query['filters']['map_filters']['filters'], {
+        'map_tier': {'min': 4, 'max': 4},
+        'map_magic_monsters': {'min': 28},
+        'map_rare_monsters': {'min': 25},
+        'map_packsize': {'min': 10},
+        'map_iir': {'min': 65},
+        'map_bonus': {'min': 95},
+        'map_revives': {'min': 0, 'max': 0},
+      });
+      final other = parse('$raw\nWaystone Tier: 5').item;
+      expect(
+        Criterion.from(other).singleWhere((f) => f.id == 'map_tier').value,
+        5,
+      );
+      final tablet = parse(raw.replaceFirst('Waystones', 'Tablets')).item;
+      expect(
+        Criterion.from(tablet).where((f) => f.group == 'map_filters'),
+        isEmpty,
+      );
+    },
+  );
+
   PriceCheck cur(String name) => parse(
     'Item Class: Stackable Currency\nRarity: Currency\n$name Orb\n--------\nStack Size: 4/10',
   );

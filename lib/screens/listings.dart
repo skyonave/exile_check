@@ -712,6 +712,63 @@ class _LotTableState extends State<LotTable> {
   Widget _row(Listing? lot, double width) {
     final first = widget.lots.firstOrNull ?? widget.more?.extra.firstOrNull;
     final exchange = first?.stock != null;
+    final waystone = widget.original.containsKey('map_tier');
+    final mapLabels = waystone
+        ? {
+            'map_iir': (
+              context.tr('Редк.', 'IIR'),
+              context.tr('Редкость предметов', 'Item rarity'),
+            ),
+            'map_magic_monsters': (
+              context.tr('Эфф.', 'Effect.'),
+              context.tr('Эффективность монстров', 'Monster effectiveness'),
+            ),
+            'map_packsize': (
+              context.tr('Группы', 'Pack'),
+              context.tr('Размер групп монстров', 'Pack size'),
+            ),
+            'map_rare_monsters': (
+              context.tr('Монст.', 'Mob rar.'),
+              context.tr('Редкость монстров', 'Monster rarity'),
+            ),
+            'map_bonus': (
+              context.tr('Камни', 'Drops'),
+              context.tr(
+                'Шанс выпадения путевого камня',
+                'Waystone drop chance',
+              ),
+            ),
+            'map_revives': (
+              context.tr('Возр.', 'Revives'),
+              context.tr('Доступно возрождений', 'Revives available'),
+            ),
+          }
+        : const <String, (String, String)>{};
+    // Keep the columns stable across lots, including ones missing a bonus.
+    final mapColumns = waystone
+        ? {
+                ...mapLabels.keys.where(widget.selected.contains),
+                ...mapLabels.keys.where(widget.original.containsKey),
+              }
+              .take(
+                width >= 480
+                    ? 4
+                    : width >= 390
+                    ? 3
+                    : 2,
+              )
+              .toList()
+        : const <String>[];
+    final totals = waystone ? lot?.displayed : null;
+    String mapValue(String id) {
+      final n = totals?[id];
+      if (n == null) return '—';
+      return id == 'map_revives' ? context.fmt(n) : '${context.fmt(n)}%';
+    }
+
+    final showTime =
+        width >= 380 && (!waystone || (width >= 480 && mapColumns.length < 4));
+    final showSeller = !waystone || width >= 300;
     final labels = {
       'dps': 'DPS',
       'pdps': 'pDPS',
@@ -727,6 +784,17 @@ class _LotTableState extends State<LotTable> {
         : metrics.where(widget.selected.contains).firstOrNull ??
               metrics.firstOrNull;
     final value = metric == null ? null : lot?.displayed[metric];
+    bool improved(int column) {
+      if (column < 2) return false;
+      if (column - 2 < mapColumns.length) {
+        final id = mapColumns[column - 2];
+        final current = totals?[id];
+        final original = widget.original[id];
+        return current != null && original != null && current > original;
+      }
+      return column == 2 && value != null && value > widget.original[metric]!;
+    }
+
     final showIndex =
         width >= 470 &&
         metric != null &&
@@ -741,14 +809,17 @@ class _LotTableState extends State<LotTable> {
             context.tr('Цена', 'Price'),
             exchange
                 ? context.tr('Запас', 'Stock')
+                : waystone
+                ? context.tr('Тир', 'Tier')
                 : context.tr('Ур.', widget.gem ? 'Lvl' : 'ilvl'),
+            for (final id in mapColumns) mapLabels[id]!.$1,
             if (widget.gem) context.tr('Гнёзд', 'Slots'),
             if (widget.gem && width >= 380) context.tr('Кач.', 'Qual.'),
             if (exchange) context.tr('Обмен', 'Ratio'),
             if (metric != null) labels[metric]!,
             if (showIndex) "Trade",
-            if (width >= 380) context.tr('Выставлен', 'Listed'),
-            context.tr('Продавец', 'Seller'),
+            if (showTime) context.tr('Выставлен', 'Listed'),
+            if (showSeller) context.tr('Продавец', 'Seller'),
           ]
         : [
             widget.display.isEmpty || converted == null
@@ -756,7 +827,10 @@ class _LotTableState extends State<LotTable> {
                 : context.price(converted),
             exchange
                 ? '${lot.stock}'
+                : waystone
+                ? '${totals?['map_tier'] ?? "—"}'
                 : '${(widget.gem ? lot.gemLevel : lot.item['ilvl']) ?? "—"}',
+            for (final id in mapColumns) mapValue(id),
             if (widget.gem) '${rows(lot.item['sockets']).length}',
             if (widget.gem && width >= 380)
               '${context.fmt(lot.displayed['quality'] ?? 0)}%',
@@ -764,8 +838,8 @@ class _LotTableState extends State<LotTable> {
               '${context.fmt(lot.pay!)}/${context.fmt(lot.receive!)}',
             if (metric != null) value == null ? '—' : context.fmt(value),
             if (showIndex) indexed == null ? "—" : context.fmt(indexed),
-            if (width >= 380) age(context, lot.indexed),
-            lot.seller,
+            if (showTime) age(context, lot.indexed),
+            if (showSeller) lot.seller,
           ];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -781,7 +855,7 @@ class _LotTableState extends State<LotTable> {
                   ? 14
                   : showIndex && (e.$1 == 2 || e.$1 == 3)
                   ? 16
-                  : e.$1 == cells.length - 1
+                  : showSeller && e.$1 == cells.length - 1
                   ? 34
                   : 20,
               child: lot != null && e.$1 == 0
@@ -794,6 +868,16 @@ class _LotTableState extends State<LotTable> {
                         fontWeight: FontWeight.w700,
                       ),
                     )
+                  : lot == null && e.$1 >= 2 && e.$1 < 2 + mapColumns.length
+                  ? Tooltip(
+                      message: mapLabels[mapColumns[e.$1 - 2]]!.$2,
+                      child: Text(
+                        e.$2,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13, color: _muted),
+                      ),
+                    )
                   : Text(
                       e.$2,
                       maxLines: 1,
@@ -804,9 +888,7 @@ class _LotTableState extends State<LotTable> {
                             ? _muted
                             : e.$1 == 0
                             ? _gold
-                            : e.$1 == 2 &&
-                                  value != null &&
-                                  value > widget.original[metric]!
+                            : improved(e.$1)
                             ? _green
                             : const Color(0xffe0e3e9),
                         fontWeight: e.$1 == 0

@@ -618,6 +618,8 @@ class ItemFilters extends StatelessWidget {
     List<Criterion> group,
   ) {
     final label = switch (section) {
+      FilterSection.base when group.any((f) => f.group == 'map_filters') =>
+        context.tr('Параметры карты', 'Waystone stats'),
       FilterSection.base => context.tr('Базовые свойства', 'Base stats'),
       FilterSection.other => context.tr(
         'Умения и улучшения',

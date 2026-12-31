@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 
 const appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.4.6',
+  defaultValue: '0.4.7',
 );
 const _repo = 'skyonave/exile_check';
 const _asset = 'exile-check-win64.zip';
@@ -119,7 +119,7 @@ class Release {
 }
 
 class ReleaseUpdates {
-  static const interval = Duration(hours: 6);
+  static const interval = Duration(hours: 2);
   static final latest = Uri.https(
     'api.github.com',
     '/repos/$_repo/releases/latest',

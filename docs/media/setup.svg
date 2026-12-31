@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="182" height="40" viewBox="0 0 182 40">
+  <title>Windows x64 installer</title>
+  <rect x=".5" y=".5" width="181" height="39" rx="7" fill="#edc886" stroke="#cfaa6b"/>
+  <path fill="#221d17" d="M17 12h7v7h-7zm9 0h7v7h-7zm-9 9h7v7h-7zm9 0h7v7h-7z"/>
+  <g font-family="Segoe UI,DejaVu Sans,sans-serif" fill="#221d17">
+    <text x="44" y="25" font-size="14" font-weight="bold">Windows</text>
+    <text x="128" y="25" font-size="13">.exe</text>
+  </g>
+  <path stroke="#b48b48" d="M119 10v20"/>
+</svg>

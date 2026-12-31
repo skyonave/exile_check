@@ -15,6 +15,8 @@ import 'package:exile_check/market/trade.dart';
 import 'package:exile_check/parser/item_parser.dart';
 import 'package:exile_check/screens/item_screen.dart';
 import 'package:exile_check/screens/listings.dart';
+import 'package:exile_check/services/release_updates.dart';
+import 'package:exile_check/services/update_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -118,6 +120,67 @@ PriceCheck sample(String name) => PriceCheck(
 void main() {
   late FakeMarket market;
   setUp(() => market = FakeMarket());
+  testWidgets(
+    'update banner fits above both compact currency and equipment checks',
+    (tester) async {
+      final updates = UpdateController(() async => fail('unexpected restart'))
+        ..available = Release.newer({
+          'draft': false,
+          'prerelease': false,
+          'tag_name': 'v0.4.7',
+          'assets': [
+            {
+              'name': 'exile-check-win64.zip',
+              'state': 'uploaded',
+              'size': 1,
+              'digest': 'sha256:${'0' * 64}',
+            },
+          ],
+        }, current: '0.4.6');
+      addTearDown(updates.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final assets = TradeAssets.fromJson(
+        File('assets/artwork/trade.json').readAsStringSync(),
+      );
+      for (final (fixture, en, size) in [
+        ('currency', false, const Size(420, 306)),
+        ('gloves', true, const Size(500, 652)),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          ExileUi(
+            en: en,
+            assets: assets,
+            switchLanguage: () {},
+            child: MaterialApp(
+              home: ItemScreen(
+                check: sample(fixture),
+                updates: updates,
+                market: market,
+                onMenu: () {},
+                onBind: () {},
+                onChat: () {},
+                error: null,
+                onClose: () {},
+                onPaste: () {},
+                onDrag: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final title = find.text(
+          en ? 'Update available · v0.4.7' : 'Доступно обновление v0.4.7',
+        );
+        expect(tester.getCenter(title).dy, inInclusiveRange(39, 79));
+        expect(find.text(en ? 'Update' : 'Обновить'), findsOneWidget);
+        expect(find.byIcon(Icons.tune), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+      expect(market.requests, isEmpty);
+    },
+  );
+
   testWidgets('settings action fits the RU and EN checker headers', (
     tester,
   ) async {
@@ -221,6 +284,88 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('waystone compares T15 and both bonuses on the first search', (
+    tester,
+  ) async {
+    await show(tester, 'waystone');
+    expect(find.text('Параметры карты'), findsOneWidget);
+    expect(find.text('Точная база'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.lastExact, isFalse);
+    expect(market.requests.single, [
+      'map_tier 15',
+      'map_iir 12',
+      'map_magic_monsters 13',
+    ]);
+    await tester.tap(find.text('Размер групп монстров'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('submit')));
+    await tester.pumpAndSettle();
+    expect(market.requests.last, contains('map_packsize 17'));
+  });
+
+  testWidgets(
+    'waystone table compares actual Trade totals and does not substitute ilvl',
+    (tester) async {
+      const lot = Listing(2, 'exalted', 'Seller', null, {
+        'typeLine': 'Waystone (Tier 15)',
+        'ilvl': 83,
+        'properties': [
+          {
+            'name': '[ItemRarity|Item Rarity]',
+            'values': [
+              ['+30%', 1],
+            ],
+          },
+          {
+            'name': '[MonsterEffectiveness|Эффективность монстров]',
+            'values': [
+              ['+13%', 1],
+            ],
+          },
+          {
+            'name': '[Pack|Размер групп монстров]',
+            'values': [
+              ['+17%', 1],
+            ],
+          },
+        ],
+      });
+      for (final width in [245.0, 516.0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Material(
+              child: Center(
+                child: SizedBox(
+                  width: width,
+                  child: const LotTable(
+                    [lot],
+                    'Путевой камень',
+                    selected: {'map_iir', 'map_magic_monsters'},
+                    original: {
+                      'map_tier': 15,
+                      'map_iir': 12,
+                      'map_magic_monsters': 13,
+                      'map_packsize': 17,
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('15'), findsOneWidget);
+        expect(find.text('83'), findsNothing);
+        expect(find.text('30%'), findsOneWidget);
+        expect(find.text('13%'), findsOneWidget);
+        expect(find.text('17%'), width > 400 ? findsOneWidget : findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 
   testWidgets('tablet starts with its base and no hidden stat restrictions', (
     tester,

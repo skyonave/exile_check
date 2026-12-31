@@ -40,10 +40,12 @@ const _categories = {
   'Jewels': 'jewel',
   'Relics': 'sanctum.relic',
   'Tablet': 'map.tablet',
+  'Waystones': 'map.waystone',
 };
 
-extension TabletClass on PoeItem {
+extension MapItemClass on PoeItem {
   bool get isTablet => itemSection(itemClass) == 'Tablet';
+  bool get isWaystone => itemSection(itemClass) == 'Waystones';
 }
 
 String? tradeCategory(PoeItem item) {

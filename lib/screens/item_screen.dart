@@ -14,9 +14,11 @@ import '../market/price_check.dart';
 import '../market/trade.dart';
 import '../parser/item.dart';
 import '../services/browser.dart';
+import '../services/update_controller.dart';
 import 'item_visuals.dart';
 import 'listings.dart';
 import 'trade_filters.dart';
+import 'update_button.dart';
 
 const _gold = Color(0xffe7c487);
 const _muted = Color(0xffa3abb9);
@@ -30,7 +32,7 @@ class ItemScreen extends StatefulWidget {
     this.onMenu,
     this.onLeague,
     this.menuTip,
-    this.updateAvailable = false,
+    this.updates,
     this.resume,
     this.onTradeOpen,
     required this.market,
@@ -55,7 +57,7 @@ class ItemScreen extends StatefulWidget {
   final VoidCallback? onMenu;
   final VoidCallback? onLeague;
   final String? menuTip;
-  final bool updateAvailable;
+  final UpdateController? updates;
   final Map<String, dynamic>? resume;
   final ValueChanged<bool>? onTradeOpen;
   final bool refreshFailed;
@@ -166,9 +168,11 @@ class ItemScreenState extends State<ItemScreen> {
         ? Identification.unidentified
         : Identification.identified;
     final category = tradeCategory(check.item) ?? '';
-    _exactBase = _baseItem || check.item.isTablet || category.isEmpty;
+    _exactBase =
+        !check.item.isWaystone &&
+        (_baseItem || check.item.isTablet || category.isEmpty);
     _filters = check.ninjaOnly ? [] : Criterion.from(check.item);
-    if (_baseItem && !check.item.isTablet) {
+    if (_baseItem && !check.item.isTablet && !check.item.isWaystone) {
       _filters.where((f) => f.id == 'ilvl').firstOrNull?.enabled = true;
     }
     if (check.item.rarity == Rarity.normal && check.item.sockets.isNotEmpty) {
@@ -219,7 +223,7 @@ class ItemScreenState extends State<ItemScreen> {
   }
 
   void _restore(Map<String, dynamic> saved) {
-    _exactBase = saved['exactBase'] == true;
+    _exactBase = saved['exactBase'] == true && !widget.check!.item.isWaystone;
     _corruption =
         Corruption.values
             .where((v) => v.name == saved['corruption'])
@@ -501,11 +505,7 @@ class ItemScreenState extends State<ItemScreen> {
         ),
         if (widget.onMenu != null)
           DeskButton(
-            Icon(
-              widget.updateAvailable ? Icons.system_update_alt : Icons.tune,
-              size: 19,
-              color: widget.updateAvailable ? _gold : _muted,
-            ),
+            const Icon(Icons.tune, size: 19, color: _muted),
             widget.onMenu,
             tip: widget.menuTip,
           ),
@@ -595,7 +595,9 @@ class ItemScreenState extends State<ItemScreen> {
               alignment: Alignment.centerLeft,
               child: Row(
                 children: [
-                  if (tradeCategory(item) != null && !_unique) ...[
+                  if (tradeCategory(item) != null &&
+                      !_unique &&
+                      !item.isWaystone) ...[
                     FilterToggle(
                       label: context.tr('Точная база', 'Exact base'),
                       active: _exactBase,
@@ -1150,6 +1152,8 @@ class ItemScreenState extends State<ItemScreen> {
                 child: Column(
                   children: [
                     _header(editorWidth.toDouble()),
+                    if (widget.updates case final updates?)
+                      UpdateButton.banner(updates),
                     if (widget.refreshFailed)
                       Text(
                         context.tr(

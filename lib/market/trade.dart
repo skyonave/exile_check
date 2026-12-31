@@ -11,6 +11,7 @@ import 'filters.dart';
 import 'market_http.dart';
 import 'ninja.dart';
 import 'price_check.dart';
+import 'waystones.dart';
 
 typedef LotMod = ({
   String text,
@@ -132,22 +133,26 @@ class Listing {
 
   // extended may include projected quality. Compare the displayed rolls.
   Map<String, num> get displayed {
-    final values = <String, num>{};
+    final values = <String, num>{
+      'map_tier': ?waystoneTier(base),
+    };
     num? aps;
     final damage = <String, num>{};
     for (final p in rows(item['properties'])) {
       final field = fieldForKey(keyOf(_clean('${p['name']}')));
       final raw = _values(p['values']);
       final value = num.tryParse(raw.replaceAll('%', '').replaceAll(',', '.'));
-      final id = const {
-        Field.armour: 'ar',
-        Field.evasion: 'ev',
-        Field.energyShield: 'es',
-        Field.ward: 'ward',
-        Field.criticalChance: 'crit',
-        Field.attacksPerSecond: 'aps',
-        Field.quality: 'quality',
-      }[field];
+      final id =
+          waystoneFilters[field] ??
+          const {
+            Field.armour: 'ar',
+            Field.evasion: 'ev',
+            Field.energyShield: 'es',
+            Field.ward: 'ward',
+            Field.criticalChance: 'crit',
+            Field.attacksPerSecond: 'aps',
+            Field.quality: 'quality',
+          }[field];
       if (id != null && value != null) values[id] = value;
       if (field == Field.attacksPerSecond) aps = value;
       final key = switch (field) {

@@ -10,6 +10,7 @@ import 'ninja.dart';
 import 'categories.dart';
 import 'roll_scale.dart';
 import 'quality.dart';
+import 'waystones.dart';
 
 part 'pseudo.dart';
 part 'tablets.dart';
@@ -220,6 +221,16 @@ class Criterion {
           'Item level must be an integer from 1 to 100',
         );
       }
+      if (group == 'map_filters' &&
+          (n % 1 != 0 ||
+              (id == 'map_tier' && n < 1) ||
+              (id == 'map_revives' && n < 0))) {
+        throw MarketError(
+          'Проверь целое значение в «$label»',
+          null,
+          'Check the whole number in $label',
+        );
+      }
       if (id == 'gem_level' && (n < 1 || n % 1 != 0)) {
         throw const MarketError(
           'Уровень камня должен быть целым и положительным',
@@ -284,6 +295,34 @@ class Criterion {
     final key = keyOf(label);
     return (key.startsWith('allocates ') || key.startsWith('активирует ')) &&
         !rollPattern.hasMatch(label);
+  }
+
+  static Iterable<Criterion> _waystone(PoeItem item) sync* {
+    for (final entry in waystoneFilters.entries) {
+      final p = item.fields(entry.key).firstOrNull;
+      final tier = entry.key == Field.waystoneTier;
+      final value =
+          p?.values.firstOrNull ??
+          (tier ? waystoneTier(item.baseType ?? item.title) : null);
+      if (value == null) continue;
+      final filter = Criterion(
+        p?.label ?? (item.english ? 'Waystone Tier' : 'Уровень путевого камня'),
+        entry.value,
+        group: 'map_filters',
+        property: p,
+        value: value,
+      );
+      if (tier || (entry.key == Field.revives && value == 0)) {
+        filter.max = filter.min;
+        filter.scale = null;
+      }
+      filter.enabled =
+          tier ||
+          (value > 0 &&
+              (entry.key == Field.itemRarity ||
+                  entry.key == Field.monsterEffectiveness));
+      yield filter;
+    }
   }
 
   static List<Criterion> from(PoeItem item) {
@@ -364,8 +403,11 @@ class Criterion {
       Field.sockets: 'rune_sockets',
     };
     final section = itemSection(item.itemClass);
+    final waystone = section == 'Waystones';
+    if (waystone) result.addAll(_waystone(item));
     final jewellery = const {'Rings', 'Amulets', 'Belts'}.contains(section);
     for (final p in item.properties) {
+      if (waystone && p.field == Field.waystoneTier) continue;
       if (p.field == Field.skill) {
         final line = parseModifier(null, [
           '${p.label}: ${p.text}',

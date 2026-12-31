@@ -888,10 +888,7 @@ class _AppState extends State<App> with WindowListener {
         },
         child: DefaultAssetBundle(bundle: artworkBundle, child: child!),
       ),
-      home: ListenableBuilder(
-        listenable: widget.updates,
-        builder: (context, _) => _workspace(context),
-      ),
+      home: Builder(builder: _workspace),
     ),
   );
 
@@ -982,7 +979,7 @@ class _AppState extends State<App> with WindowListener {
       onMenu: _openMenu,
       menuTip:
           '${context.tr("Меню", "Menu")} · ${_shortcut(ShortcutTarget.menu)}',
-      updateAvailable: widget.updates.available != null,
+      updates: widget.updates,
       onLeague: () => setState(() {}),
       resume: _resume,
       layout: _layout,

@@ -46,6 +46,50 @@ class FakeUpdates extends ReleaseUpdates {
 }
 
 void main() {
+  test('the tray polls GitHub every two hours', () {
+    expect(ReleaseUpdates.interval, const Duration(hours: 2));
+  });
+
+  testWidgets(
+    'checker banner follows release changes and only installs on tap',
+    (tester) async {
+      final source = FakeUpdates()..next = null;
+      var restarts = 0;
+      final updates = UpdateController(() async {
+        restarts++;
+      }, source: source);
+      addTearDown(updates.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: UpdateButton.banner(updates)),
+        ),
+      );
+      await updates.check();
+      await tester.pump();
+      expect(find.byType(FilledButton), findsNothing);
+      source.next = release('0.4.7');
+      await updates.check();
+      await tester.pump();
+      expect(find.text('Доступно обновление v0.4.7'), findsOneWidget);
+      expect(source.attempts, 0);
+      await tester.tap(find.text('Обновить'));
+      await tester.pump();
+      expect(find.text('↓ 35%'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      expect(source.attempts, 1);
+      source.done.complete();
+      await tester.pump();
+      expect(restarts, 1);
+      source.next = null;
+      await updates.check();
+      await tester.pump();
+      expect(find.byType(FilledButton), findsNothing);
+    },
+  );
+
   testWidgets(
     'update notification is compact, on demand, with progress and a single restart',
     (tester) async {

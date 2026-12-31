@@ -55,12 +55,13 @@ class RollScale {
             value % 1 != 0
         ? 0.01
         : 1.0;
-    final discrete = const {
-      'rune_sockets',
-      'ilvl',
-      'map_tier',
-      'skill',
-    }.contains(field);
+    final discrete =
+        field?.startsWith('map_') == true ||
+        const {
+          'rune_sockets',
+          'ilvl',
+          'skill',
+        }.contains(field);
     final a = discrete ? (current - d).ceilToDouble() : current - d;
     final b = discrete ? (current + d).floorToDouble() : current + d;
     return a < b ? RollScale(a, b, current, step, exact: false) : null;
