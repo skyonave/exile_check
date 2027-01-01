@@ -59,6 +59,7 @@ class RollScale {
         field?.startsWith('map_') == true ||
         const {
           'rune_sockets',
+          'quality',
           'ilvl',
           'skill',
         }.contains(field);

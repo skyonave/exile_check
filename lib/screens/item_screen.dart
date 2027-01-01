@@ -176,22 +176,7 @@ class ItemScreenState extends State<ItemScreen> {
     _exactBase =
         !check.item.isWaystone &&
         (_baseItem || check.item.isTablet || category.isEmpty);
-    _filters = check.ninjaOnly ? [] : Criterion.from(check.item);
-    if (_baseItem && !check.item.isTablet && !check.item.isWaystone) {
-      _filters.where((f) => f.id == 'ilvl').firstOrNull?.enabled = true;
-    }
-    if (check.item.rarity == Rarity.normal && check.item.sockets.isNotEmpty) {
-      _filters.where((f) => f.id == 'rune_sockets').firstOrNull?.enabled = true;
-    }
-    if ((category.startsWith('weapon.') || category.startsWith('armour.')) &&
-        !_filters.any((f) => f.id == 'rune_sockets')) {
-      _filters.add(Criterion('Sockets', 'rune_sockets', value: 0)..min = '1');
-    }
-    if (!_unique) {
-      for (final filter in _filters.where((f) => f.preferPseudo)) {
-        filter.enabled = true;
-      }
-    }
+    _filters = check.ninjaOnly ? [] : Criterion.forSearch(check.item);
     if (widget.resume case final saved?) _restore(saved);
     if (_hiddenName) unawaited(_lookupNames(check));
     final initial = market.league;

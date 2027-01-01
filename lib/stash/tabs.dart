@@ -57,7 +57,8 @@ enum StashTab {
   idols('Руны · IV', 'Runes · IV'),
   runes5('Руны · V', 'Runes · V'),
   ritual('Ритуал', 'Ritual'),
-  fragments('Фрагменты', 'Fragments');
+  fragments('Фрагменты', 'Fragments'),
+  inventory('Инвентарь', 'Inventory', 12);
 
   const StashTab(this.ru, this.en, [this.cells = 0]);
   final String ru, en;
@@ -83,6 +84,7 @@ enum StashTab {
   int get rows => switch (this) {
     vendor => 11,
     favours => 10,
+    inventory => 5,
     _ => cells,
   };
   int get capacity => grid ? cells * rows : sockets.length;

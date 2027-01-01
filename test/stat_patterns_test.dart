@@ -25,6 +25,106 @@ void main() {
     expect(index.resolve(stat), 'explicit.stat_123');
     expect(index.bounds(stat), {'max': -12});
   });
+  test('corruption enchant searches reduced slowing potency in RU and EN', () {
+    for (final (header, mod, reduced, increased) in [
+      (
+        'Класс предмета: Сапоги\nРедкость: Уникальный\nПример\nЖелезные сапоги',
+        'Улучшение от осквернения',
+        'ослабление влияния замедления от отрицательных эффектов на вас',
+        'усиление влияния замедления от отрицательных эффектов на вас',
+      ),
+      (
+        'Item Class: Boots\nRarity: Unique\nSample\nIron Greaves',
+        'Corruption Enchant',
+        'reduced Slowing Potency of Debuffs on You',
+        'increased Slowing Potency of Debuffs on You',
+      ),
+    ]) {
+      final item = parser.tryParse(
+        '$header\n--------\n{ $mod }\n17(10-25)% $reduced',
+      )!;
+      final filters = Criterion.forSearch(item);
+      final stat = filters.singleWhere((f) => f.id == 'enchant')
+        ..enabled = true;
+      final index = StatIndex([
+        for (final source in ['explicit', 'implicit', 'enchant'])
+          {'id': '$source.stat_924253255', 'text': '#% $increased'},
+      ]);
+      Json selected() => buildQuery(
+        item,
+        item.baseType!,
+        filters,
+        index,
+      )['query']['stats'].single['filters'].single;
+      expect(selected(), {
+        'id': 'enchant.stat_924253255',
+        'value': {'max': -17},
+      });
+      stat.max = '23';
+      expect(selected()['value'], {'min': -23, 'max': -17});
+      final wrongSource = StatIndex([
+        {'id': 'explicit.stat_924253255', 'text': '#% $increased'},
+      ]);
+      expect(() => wrongSource.resolve(stat), throwsA(isA<UnknownStat>()));
+    }
+  });
+  test(
+    'corruption enchant handles reduced requirements and fractional charges',
+    () {
+      for (final (header, mod, label, id, expected) in [
+        (
+          'Класс предмета: Шлемы\nРедкость: Уникальный\nПример\nШлем',
+          '{ Улучшение от осквернения }\n14(20-10)% снижение требований к характеристикам',
+          '#% увеличение требований к характеристикам',
+          'enchant.stat_3639275092',
+          {'max': -14},
+        ),
+        (
+          'Item Class: Amulets\nRarity: Unique\nSample\nAmber Amulet',
+          '{ Corruption Enchant }\nCharms gain 0.12(0.08-0.17) charges per Second',
+          'Charms gain # charge per Second',
+          'enchant.stat_185580205',
+          {'min': 0.12},
+        ),
+      ]) {
+        final item = parser.tryParse(
+          '$header\n--------\n$mod\n--------\nCorrupted',
+        )!;
+        final filters = Criterion.forSearch(item);
+        filters.singleWhere((f) => f.id == 'enchant').enabled = true;
+        final index = StatIndex([
+          {'id': id, 'text': label},
+        ]);
+        final query = buildQuery(item, item.baseType!, filters, index)['query'];
+        expect(query['stats'].single['filters'].single, {
+          'id': id,
+          'value': expected,
+        });
+        expect(
+          query['filters']['misc_filters']['filters']['corrupted']['option'],
+          'true',
+        );
+      }
+    },
+  );
+  test('wrapped corruption effects stay under their original enchant header', () {
+    for (final text in [
+      '14(20-10)% снижение требований к характеристикам',
+      '14(20-10)% reduced Attribute Requirements',
+      '23(30-20)% ослабление влияния замедления от отрицательных эффектов на вас',
+      '23(30-20)% reduced Slowing Potency of Debuffs on You',
+      'Charms gain 0.12(0.08-0.17) charges per Second',
+    ]) {
+      for (final split in ' '.allMatches(text)) {
+        final mod = parseModifier('{ Corruption Enchant }', [
+          text.substring(0, split.start),
+          text.substring(split.end),
+        ]);
+        expect(mod.lines.single.text, text);
+        expect(mod.lines.single.rolls, hasLength(1));
+      }
+    }
+  });
   test('folded text and markers do not split a wrapped stat', () {
     final stat = parseModifier(null, [
       '+35 to maximum',

@@ -22,6 +22,7 @@ final class ClipboardService {
   static Future<String?> captureItem({
     required bool overlayFocused,
     required bool Function(String) valid,
+    Future<void> Function(int game)? onGame,
   }) async {
     var target = GetForegroundWindow();
     if (overlayFocused) {
@@ -34,6 +35,11 @@ final class ClipboardService {
         calloc.free(point);
       }
       if (!IsWindow(target) || !SetForegroundWindow(target)) return null;
+    }
+    if (onGame != null && isGameWindow(target)) {
+      await onGame(target.address);
+    }
+    if (overlayFocused) {
       await Future<void>.delayed(const Duration(milliseconds: 45));
     }
     if (!IsWindow(target) || GetForegroundWindow() != target) return null;

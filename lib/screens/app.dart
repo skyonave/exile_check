@@ -9,6 +9,7 @@ import '../stash/scanner.dart';
 import '../stash/tabs.dart';
 import '../stash/quad_catalog.dart';
 import '../stash/live_offers.dart';
+import '../stash/inventory_overlay.dart';
 import '../stash/offer_overlay.dart';
 import '../stash/highlight.dart';
 import '../services/diagnostics.dart';
@@ -18,6 +19,7 @@ import '../services/update_controller.dart';
 import '../services/update_package.dart';
 import 'overlay_layout.dart';
 import '../services/chat_bindings.dart';
+import '../services/game_input.dart';
 import 'chat_settings.dart';
 import 'dart:convert';
 import '../services/shortcut.dart';
@@ -49,10 +51,12 @@ class App extends StatefulWidget {
     required this.changeTray,
     required this.updates,
     this.launch,
+    this.settingsDirectory,
   });
   final TradeAssets assets;
   final UpdateController updates;
   final UpdateLaunch? launch;
+  final Directory? settingsDirectory;
   final ValueChanged<bool> changeTray;
 
   final ItemCatalog catalog;
@@ -86,8 +90,22 @@ class _AppState extends State<App> with WindowListener {
     hideReport: PriceOverlay.clearReport,
   );
   bool _menu = false, _along = false, _menuBound = false;
+  final _gameInput = GameInput();
+  Future<void>? _closingMenu;
   ShortcutTarget _target = ShortcutTarget.item;
   final _scanner = StashScanner();
+  late final LiveOffers _inventory = LiveOffers(
+    scan: scanOffers,
+    catalog: _loadCatalog,
+    read: (capture, assets) async =>
+        (await capture.read(index: await _scanner.prepareQuad(assets))).read,
+    quote: _market.rewards,
+    rates: _market.rates,
+    league: () => _market.league,
+    paint: (page, current) => InventoryOverlay.paint(page, current, _en),
+    clear: InventoryOverlay.clear,
+    visible: InventoryOverlay.visible,
+  );
   late final LiveOffers _offers = LiveOffers(
     scan: (enabled, previous) =>
         scanOffers(enabled, previous, marks: StashHighlight.activeMarks),
@@ -176,6 +194,7 @@ class _AppState extends State<App> with WindowListener {
     _openingScan = true;
     try {
       if (!_stashOpen) {
+        if (_menu) _gameInput.stopMenu();
         await _openMenu(reveal: false);
         if (!mounted || !_menu) return;
         await _showStash(true);
@@ -256,6 +275,11 @@ class _AppState extends State<App> with WindowListener {
     commands,
     scanKey: _scanBound ? _scanKey : null,
     onScan: (_) => unawaited(_quickScan()),
+    onGame: (game) {
+      if (mounted && !_recording && !_binding && !_chatOpen) {
+        _gameInput.arm(game, _key);
+      }
+    },
   );
   bool _chatOpen = false;
 
@@ -304,9 +328,14 @@ class _AppState extends State<App> with WindowListener {
         _recording = false;
         _badKey = false;
       });
-    } else if (!_binding) {
-      _check(copy: true);
+    } else if (!_binding && !_busy) {
+      unawaited(_priceShortcut());
     }
+  }
+
+  Future<void> _priceShortcut() async {
+    if (_menu && !_stashOpen) await _closeMenu(dismiss: true);
+    if (mounted) await _check(copy: true);
   }
 
   void _record([ShortcutTarget target = ShortcutTarget.item]) {
@@ -361,6 +390,7 @@ class _AppState extends State<App> with WindowListener {
             _menuKey = candidate;
             _menuBound = true;
           } else {
+            _gameInput.stopPrice();
             _key = candidate;
           }
           _save(menu ? _menuFile : _hotkeyFile, jsonEncode(candidate.toJson()));
@@ -390,9 +420,12 @@ class _AppState extends State<App> with WindowListener {
   bool _checked = false;
   bool? _preference;
   bool get _en => _preference ?? _result?.item.english ?? false;
-  final _file = File(
-    '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}/ExileCheck/language.txt',
-  );
+  late final _settings =
+      widget.settingsDirectory ??
+      Directory(
+        '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}/ExileCheck',
+      );
+  late final _file = File('${_settings.path}/language.txt');
 
   String _currency = 'exalted';
   late final _currencyFile = File('${_file.parent.path}/rate.txt');
@@ -429,12 +462,15 @@ class _AppState extends State<App> with WindowListener {
     String unit, {
     bool? ritual,
     bool? vendor,
+    bool? inventory,
     num? minimum,
     String? minimumCurrency,
   }) {
     _expedition.configure(enabled, unit);
     final favours = ritual ?? _offers.enabled(StashTab.favours);
     final shop = vendor ?? _offers.enabled(StashTab.vendor);
+    final bag = inventory ?? _inventory.enabled(StashTab.inventory);
+    _inventory.configureInventory(bag, unit);
     _offers.configure(
       ritual: favours,
       vendor: shop,
@@ -449,6 +485,7 @@ class _AppState extends State<App> with WindowListener {
         'currency': unit,
         'ritual': favours,
         'vendor': shop,
+        'inventory': bag,
         'minimum': _offers.minimum,
         'minimumCurrency': _offers.minimumCurrency,
       }),
@@ -462,11 +499,13 @@ class _AppState extends State<App> with WindowListener {
       _record(_target);
       return;
     }
-    unawaited(_openMenu());
+    if (!_menu && _closingMenu == null) {
+      unawaited(_openMenu(game: GameInput.game()));
+    }
   }
 
-  Future<void> _openMenu({bool reveal = true}) async {
-    if (_chatOpen || _binding || _busy) return;
+  Future<void> _openMenu({bool reveal = true, int? game}) async {
+    if (_chatOpen || _binding || _busy || _closingMenu != null) return;
     _autoHide.reset();
     if (!_menu) {
       _busy = true;
@@ -474,6 +513,7 @@ class _AppState extends State<App> with WindowListener {
         final keep = _result != null && await windowManager.isVisible();
         if (!mounted) return;
         _offers.pause(true);
+        _inventory.pause(true);
         setState(() {
           _menu = true;
           _along = keep;
@@ -487,15 +527,47 @@ class _AppState extends State<App> with WindowListener {
         _busy = false;
       }
     }
-    if (reveal) {
+    if (reveal && mounted && _menu && _closingMenu == null) {
+      if (!_along && game != null) {
+        if (await _gameInput.showMenu(game, _menuKey)) return;
+        if (!mounted) return;
+        // Never steal focus back after a switch during asynchronous sizing.
+        if (GameInput.game() != game) {
+          _dismissMenu();
+          return;
+        }
+      }
+      if (!mounted || !_menu || _closingMenu != null) return;
       await windowManager.show();
-      await windowManager.focus();
+      if (mounted && _menu && _closingMenu == null) await windowManager.focus();
     }
   }
 
-  Future<void> _closeMenu() async {
-    if (!_menu || _binding) return;
-    final showItem = _along;
+  bool get _dismissibleMenu =>
+      _menu &&
+      !_stashOpen &&
+      !_recording &&
+      !_binding &&
+      !_chatOpen &&
+      !_busy &&
+      !_openingScan &&
+      !_dragging &&
+      _closingMenu == null &&
+      !(_navigator.currentState?.canPop() ?? false);
+
+  void _dismissMenu() {
+    if (_dismissibleMenu) unawaited(_closeMenu(dismiss: true));
+  }
+
+  Future<void> _closeMenu({bool dismiss = false}) {
+    if (!_menu || _binding) return Future.value();
+    return _closingMenu ??= _finishMenu(_along && !dismiss).whenComplete(() {
+      _closingMenu = null;
+    });
+  }
+
+  Future<void> _finishMenu(bool showItem) async {
+    _gameInput.stopMenu();
     if (!showItem) await windowManager.hide();
     await windowManager.setPreventClose(false);
     if (!mounted) return;
@@ -505,6 +577,7 @@ class _AppState extends State<App> with WindowListener {
       _autoHide.reset();
     });
     _offers.pause(false);
+    _inventory.pause(false);
     await _fit();
   }
 
@@ -528,6 +601,12 @@ class _AppState extends State<App> with WindowListener {
   @override
   void initState() {
     super.initState();
+    _gameInput.listen(
+      dismiss: _dismissMenu,
+      price: (code) {
+        if (mounted && code == GameInput.movementTrigger(_key)) _pressed(_key);
+      },
+    );
     PriceOverlay.onReport((id) {
       if (mounted && !_menu) unawaited(_expedition.report(id, _en));
     });
@@ -568,6 +647,10 @@ class _AppState extends State<App> with WindowListener {
           'currency': String unit,
         } when const {'chaos', 'exalted', 'divine'}.contains(unit)) {
           _expedition.configure(enabled, unit);
+          _inventory.configureInventory(
+            !prefs.containsKey('inventory') || prefs['inventory'] == true,
+            unit,
+          );
           _offers.configure(
             ritual: prefs['ritual'] == true,
             vendor: prefs['vendor'] == true,
@@ -583,9 +666,11 @@ class _AppState extends State<App> with WindowListener {
             currency: unit,
           );
         }
+      } else {
+        _inventory.configureInventory(true, _expedition.currency);
       }
     } on Exception {
-      // Missing or damaged settings must never enable capture.
+      // Damaged settings must never enable capture.
     }
     final scanName = shortcutLabel(_scanKey, true);
     final commands = ChatBinding.load(_chatFile, _key);
@@ -659,9 +744,11 @@ class _AppState extends State<App> with WindowListener {
   void dispose() {
     widget.updates.snapshot = null;
     _scanRequests.dispose();
+    _gameInput.dispose();
     OfferOverlay.onCurrency(null);
     PriceOverlay.onReport(null);
     _offers.dispose();
+    _inventory.dispose();
     _expedition.dispose();
     if (_menuBound) hotKeyManager.unregister(_menuKey);
     _chat.stop();
@@ -675,7 +762,7 @@ class _AppState extends State<App> with WindowListener {
   }
 
   bool _keyboard(KeyEvent event) {
-    if (_chatOpen || event is! KeyDownEvent) return false;
+    if (_chatOpen || event is! KeyDownEvent || event.synthesized) return false;
     if (_recording) {
       if (event.logicalKey == LogicalKeyboardKey.escape) {
         _record(_target);
@@ -684,6 +771,7 @@ class _AppState extends State<App> with WindowListener {
       }
       return true;
     }
+    if (_menu && (_navigator.currentState?.canPop() ?? false)) return false;
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       if (_menu && _stashOpen) return false;
       if (_menu) {
@@ -704,6 +792,13 @@ class _AppState extends State<App> with WindowListener {
         shortcutLabel(pressedShortcut(event.physicalKey), true) ==
             shortcutLabel(_scanKey, true)) {
       unawaited(_quickScan());
+      return true;
+    }
+    if (_dismissibleMenu &&
+        !HotKeyModifier.values.any(
+          (m) => m.physicalKeys.contains(event.physicalKey),
+        )) {
+      _dismissMenu();
       return true;
     }
     if (event.logicalKey == LogicalKeyboardKey.keyV &&
@@ -727,6 +822,7 @@ class _AppState extends State<App> with WindowListener {
       final text = await (copy
           ? ClipboardService.captureItem(
               overlayFocused: await windowManager.isFocused(),
+              onGame: (game) => _gameInput.begin(game, _key),
               valid: (s) => const ItemParser().tryParse(s) != null,
             )
           : ClipboardService.read());
@@ -829,7 +925,9 @@ class _AppState extends State<App> with WindowListener {
       final item = _result?.item;
       final lines = item == null || _result!.ninjaOnly
           ? 0
-          : Criterion.from(item).fold<int>(0, (n, f) => n + f.parts.length);
+          : Criterion.forSearch(
+              item,
+            ).fold<int>(0, (n, f) => n + f.parts.length);
       final small = item == null || _result!.ninjaOnly;
       final layout = OverlayLayout.fit(
         work,
@@ -864,8 +962,12 @@ class _AppState extends State<App> with WindowListener {
 
   @override
   void onWindowBlur() {
+    if (_menu) {
+      _dismissMenu();
+      return;
+    }
     if (_recording) _record(_target);
-    if (!_busy && !_menu && !_chatOpen) _autoHide.blur();
+    if (!_busy && !_chatOpen) _autoHide.blur();
   }
 
   @override
@@ -966,6 +1068,12 @@ class _AppState extends State<App> with WindowListener {
             onConfigure: _configure,
             ritual: _offers.enabled(StashTab.favours),
             vendor: _offers.enabled(StashTab.vendor),
+            inventory: _inventory.enabled(StashTab.inventory),
+            onInventory: (value) => _configure(
+              _expedition.enabled,
+              _expedition.currency,
+              inventory: value,
+            ),
             minimum: _offers.minimum,
             minimumCurrency: _offers.minimumCurrency,
             onMinimum: (value, currency) => _configure(
@@ -1047,7 +1155,12 @@ class _AppState extends State<App> with WindowListener {
                 SizedBox(
                   width: 450,
                   height: math.min(_panelHeight, box.maxHeight),
-                  child: menu,
+                  child: TapRegion(
+                    onTapOutside: (_) {
+                      if (_dismissibleMenu) unawaited(_closeMenu());
+                    },
+                    child: menu,
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(child: checker),

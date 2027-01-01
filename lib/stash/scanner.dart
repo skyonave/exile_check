@@ -69,13 +69,15 @@ class StashCapture {
       if (result == null && layout == null && special == null) {
         throw StashError.tab;
       }
-      final crop = gridCrop(
-        frame,
-        viewport.width,
-        tab,
-        layout,
-        special?.dy ?? 0,
-      );
+      final crop = tab == StashTab.inventory
+          ? null
+          : gridCrop(
+              frame,
+              viewport.width,
+              tab,
+              layout,
+              special?.dy ?? 0,
+            );
       crop?.decisions.addAll(decisions);
       return (read: result, crop: crop);
     });
@@ -272,42 +274,47 @@ Future<StashCapture> _scanWindow(int window) =>
     Isolate.run(() => _withFrame(window, StashCapture.new));
 
 // Keep the full crop in the worker unless a visible offer grid changed.
-T _withFrame<T>(int window, T Function(StashFrame, StashViewport) read) =>
-    using((arena) {
-      final rect = arena<win.RECT>();
-      if (!win.GetClientRect(
-        win.HWND(Pointer.fromAddress(window)),
-        rect,
-      ).value) {
-        throw StashError.frame;
-      }
-      final height = rect.ref.bottom;
-      final width = math.min(
-        rect.ref.right,
-        math.max(height * 82 ~/ 100, rect.ref.right ~/ 2),
-      );
-      if (height < 720 || height > 4320 || width < height * .62) {
-        throw StashError.frame;
-      }
-      final capture = DynamicLibrary.executable()
-          .lookupFunction<
-            Int32 Function(IntPtr, Pointer<Uint8>, Int32, Int32),
-            int Function(int, Pointer<Uint8>, int, int)
-          >('ExileStash');
-      final size = width * height * 4;
-      final buffer = arena<Uint8>(size);
-      if (capture(window, buffer, width, height) != 1) throw StashError.frame;
-      final frame = StashFrame(
-        buffer.asTypedList(size),
-        width,
-        height,
-      );
-      return read(frame, (
-        window: window,
-        width: rect.ref.right,
-        height: height,
-      ));
-    });
+T _withFrame<T>(
+  int window,
+  T Function(StashFrame, StashViewport) read, {
+  bool inventory = false,
+}) => using((arena) {
+  final rect = arena<win.RECT>();
+  if (!win.GetClientRect(
+    win.HWND(Pointer.fromAddress(window)),
+    rect,
+  ).value) {
+    throw StashError.frame;
+  }
+  final height = rect.ref.bottom;
+  final width = math.min(
+    rect.ref.right,
+    inventory
+        ? (height * .625).ceil()
+        : math.max(height * 82 ~/ 100, rect.ref.right ~/ 2),
+  );
+  if (height < 720 || height > 4320 || width < height * .62) {
+    throw StashError.frame;
+  }
+  final capture = DynamicLibrary.executable()
+      .lookupFunction<
+        Int32 Function(IntPtr, Pointer<Uint8>, Int32, Int32),
+        int Function(int, Pointer<Uint8>, int, int)
+      >(inventory ? 'ExileInventory' : 'ExileStash');
+  final size = width * height * 4;
+  final buffer = arena<Uint8>(size);
+  if (capture(window, buffer, width, height) != 1) throw StashError.frame;
+  final frame = StashFrame(
+    buffer.asTypedList(size),
+    width,
+    height,
+  );
+  return read(frame, (
+    window: window,
+    width: rect.ref.right,
+    height: height,
+  ));
+});
 
 typedef OfferSignature = ({
   StashViewport viewport,
@@ -324,7 +331,9 @@ OfferProbe? probeOffers(
   OfferMarks? marks,
 }) {
   marks?.removeFrom(frame, viewport.window);
-  final title = QuadLayout.offerTitle(frame, viewport.width);
+  final title = enabled.contains(StashTab.inventory)
+      ? QuadLayout.inventoryTitle(frame)
+      : QuadLayout.offerTitle(frame, viewport.width);
   if (title == null || !enabled.contains(title.tab)) return null;
   if (title.hoveredOffer(frame)) {
     return previous != null &&
@@ -385,6 +394,7 @@ Future<OfferProbe?> scanOffers(
       window,
       (frame, viewport) =>
           probeOffers(frame, viewport, enabled, previous, marks: marks),
+      inventory: enabled.contains(StashTab.inventory),
     ),
   );
   return win.GetForegroundWindow().address == window ? result : null;

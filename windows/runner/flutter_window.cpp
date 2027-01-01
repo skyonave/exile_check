@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 #include "startup_notice.h"
 #include "expedition_overlay.h"
+#include "game_input.h"
 
 #include <optional>
 
@@ -33,6 +34,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterStartupNotice(flutter_controller_->engine()->messenger());
   RegisterGameOverlays(flutter_controller_->engine()->messenger(), GetHandle());
+  RegisterGameInput(flutter_controller_->engine()->messenger(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -48,6 +50,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  ClearGameInput();
   ClearGameOverlays();
   flutter_controller_.reset();
 
@@ -58,6 +61,7 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  HandleGameInput(message, wparam, lparam);
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

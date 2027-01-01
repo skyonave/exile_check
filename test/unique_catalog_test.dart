@@ -67,7 +67,7 @@ void main() {
     () async {
       var now = DateTime.utc(2026);
       late String name, base;
-      late bool en, hidden;
+      late bool en, hidden, corrupted;
       var posts = 0;
       final trade = Trade(
         MarketCache(
@@ -78,6 +78,10 @@ void main() {
               final q = body['query'];
               expect(q['name'], name);
               expect(q['type'], base);
+              expect(
+                q['filters']['misc_filters']['filters']['corrupted']['option'],
+                corrupted.toString(),
+              );
               expect(
                 q['filters']['type_filters']['filters']['rarity']['option'],
                 'unique',
@@ -119,12 +123,19 @@ void main() {
           for (en in [true, false]) {
             name = en ? row[0] : row[2];
             base = en ? row[1] : row[3];
-            for (hidden in [false, true]) {
+            for (final state in [
+              (false, false),
+              (true, false),
+              (false, true),
+              (true, true),
+            ]) {
+              (hidden, corrupted) = state;
               final original = check(
                 hidden ? null : name,
                 base,
                 en: en,
                 type: en ? 'Equipment' : 'Снаряжение',
+                corrupted: corrupted,
               );
               expect(original.item.needsUniqueChoice, hidden);
               if (hidden) expect(original.unique, isNull);
@@ -163,7 +174,30 @@ void main() {
         }
       }
       expect(pairs.length, greaterThanOrEqualTo(850));
-      expect(posts, pairs.length * 4);
+      expect(posts, pairs.length * 8);
+    },
+  );
+
+  test(
+    'both Russian Wings of Caelyn names select the current Trade variant',
+    () {
+      for (final name in ['Крылья Кейлин', 'Крылья Кейлина']) {
+        for (final base in [
+          'Ржавый большой шлем',
+          'Рунномастерский ржавый большой шлем',
+        ]) {
+          final c = check(
+            name,
+            base,
+            en: false,
+            type: 'Шлемы',
+            corrupted: true,
+          );
+          expect(c.unique!.en, 'Wings of Caelyn');
+          expect(c.unique!.ru, 'Крылья Кейлина');
+          expect(c.unique!.ruBase, base);
+        }
+      }
     },
   );
 

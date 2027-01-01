@@ -8,6 +8,52 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const parser = ItemParser();
   test(
+    'missing quality is editable without changing the item or default query',
+    () {
+      for (final header in [
+        'Item Class: Rings\nRarity: Unique\nSample\nGold Ring',
+        'Класс предмета: Сапоги\nРедкость: Обычный\nСапоги',
+        'Item Class: Bows\nRarity: Rare\nSample\nBow',
+      ]) {
+        final item = parser.tryParse('$header\n--------\nItem Level: 80')!;
+        final filters = Criterion.forSearch(item);
+        final quality = filters.singleWhere((f) => f.id == 'quality');
+        expect(item.quality, isNull);
+        expect(quality.value, 0);
+        expect(quality.label, item.english ? 'Quality' : 'Качество');
+        expect(quality.enabled, isFalse);
+        dynamic range() => buildQuery(
+          item,
+          item.baseType!,
+          filters,
+          null,
+          identification: Identification.unidentified,
+        )['query']['filters']['type_filters']['filters']['quality'];
+        expect(range(), isNull);
+        quality
+          ..enabled = true
+          ..min = '20'
+          ..max = '30';
+        expect(range(), {'min': 20, 'max': 30});
+        quality
+          ..min = '0'
+          ..max = '0';
+        expect(range(), {'min': 0, 'max': 0});
+        quality.enabled = false;
+        expect(range(), isNull);
+      }
+    },
+  );
+  test('maps, tablets and jewels do not get an equipment quality row', () {
+    for (final fixture in ['waystone', 'tablet', 'megalomaniac']) {
+      final item = parser.tryParse(
+        File('test/fixtures/$fixture.ru.txt').readAsStringSync(),
+      )!;
+      expect(Criterion.forSearch(item).any((f) => f.id == 'quality'), isFalse);
+    }
+  });
+
+  test(
     'quality replaces the current multiplier for all four defences, preserving the Trade range',
     () {
       final item = parser.tryParse('''Item Class: Body Armours

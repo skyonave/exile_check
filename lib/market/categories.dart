@@ -46,6 +46,36 @@ const _categories = {
 extension MapItemClass on PoeItem {
   bool get isTablet => itemSection(itemClass) == 'Tablet';
   bool get isWaystone => itemSection(itemClass) == 'Waystones';
+
+  String? get _family {
+    final section = itemSection(itemClass);
+    if (section == 'Crest_Shields') return 'armour';
+    return _categories[section]?.split('.').first;
+  }
+
+  bool get supportsQuality => isGem
+      ? itemSection(itemClass) == 'Skill_Gems'
+      : const {'weapon', 'armour', 'accessory', 'flask'}.contains(_family);
+
+  // Ordinary augment socket capacity, before exceptional or corrupted bonuses.
+  int? get baseSocketLimit {
+    final section = itemSection(itemClass);
+    if (const {
+      'Body_Armours',
+      'Bows',
+      'Crossbows',
+      'Staves',
+      'Quarterstaves',
+      'Two_Hand_Swords',
+      'Two_Hand_Axes',
+      'Two_Hand_Maces',
+      'Talismans',
+      'Traps',
+    }.contains(section)) {
+      return 2;
+    }
+    return const {'weapon', 'armour'}.contains(_family) ? 1 : null;
+  }
 }
 
 String? tradeCategory(PoeItem item) {

@@ -52,6 +52,102 @@ void _place(StashFrame frame, int col, int row, int w, int h, Uint8List rgba) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+    'inventory needs title, counter and grid, only backpack cells trigger refresh',
+    () async {
+      const width = 720, left = width - 691, top = 632;
+      const viewport = (window: 42, width: 2560, height: _height);
+      final pixels = Uint8List(width * _height * 4);
+      final frame = StashFrame(pixels, width, _height);
+      OfferProbe? probe([OfferSignature? previous]) =>
+          probeOffers(frame, viewport, {StashTab.inventory}, previous);
+      void rect(int x, int y, int w, int h, int r, int g, int b) {
+        for (var j = y; j < y + h; j++) {
+          for (var i = x; i < x + w; i++) {
+            final k = 4 * (width * j + i);
+            pixels[k] = b;
+            pixels[k + 1] = g;
+            pixels[k + 2] = r;
+          }
+        }
+      }
+
+      rect(255, 60, 220, 25, 230, 200, 125);
+      expect(probe(), isNull);
+      rect(37, 938, 30, 4, 185, 160, 40);
+      expect(probe(), isNull);
+      for (var x = 0; x < 12; x++) {
+        rect(left + x * 56, top, 1, 280, 24, 24, 24);
+      }
+      for (var y = 0; y < 5; y++) {
+        rect(left, top + y * 56, 672, 1, 24, 24, 24);
+      }
+      final first = probe()!;
+      expect(first.signature.tab.capacity, 60);
+      rect(270, 350, 55, 55, 70, 80, 180);
+      rect(200, 928, 250, 27, 90, 90, 90);
+      expect(probe(first.signature)!.capture, isNull);
+      rect(left + 11 * 56 + 1, top + 4 * 56 + 1, 54, 54, 70, 80, 180);
+      final next = probe(first.signature)!.capture!;
+      final index = QuadIndex()
+        ..add('item', _icon(70, 80, 180), 1, 1, single: true);
+      final result = await next.read(index: index);
+      expect(result.read.stackSizes, {59: 1});
+      expect(next.reportCrop, isNull);
+      rect(255, 60, 220, 25, 0, 0, 0);
+      expect(probe(first.signature), isNull);
+    },
+  );
+
+  test('Quad confirms the currency family around the III tier label', () {
+    final frame = _frame();
+    final art = _icon(135, 105, 73);
+    _place(frame, 0, 0, 1, 1, art);
+    for (var y = 9; y <= 20; y++) {
+      for (var x = 10; x <= 23; x++) {
+        final k = ((135 + y) * _width + 18 + x) * 4;
+        frame.bgra.fillRange(k, k + 3, (x - 11) % 5 == 0 ? 255 : 12);
+      }
+    }
+    final index = QuadIndex()..add('exalted', art, 1, 1);
+    final trace = <Map<String, Object>>[];
+    final read = index.read(
+      frame,
+      layout: const QuadLayout(0, 0),
+      decisions: trace,
+    )!;
+    expect(trace.single['tier'], 3);
+    expect(trace.single['score'], greaterThan(.88));
+    // Missing count must still go to review, with the correct tier.
+    expect(read.pending.single.candidates, ['perfect-exalted-orb']);
+  });
+
+  test('a red Roman numeral inside a bronze rim is not a Vaal stack', () {
+    final frame = _frame();
+    _place(frame, 0, 0, 1, 1, _icon(155, 99, 42));
+    _place(frame, 1, 0, 1, 1, _icon(155, 99, 42));
+    for (var y = 7; y < 22; y++) {
+      for (var x = 5; x < 23; x++) {
+        final k = ((135 + y) * _width + 18 + x) * 4;
+        frame.bgra.fillRange(k, k + 3, 0);
+        if ((x - 14).abs() == (y - 14).abs() ||
+            (x - 13).abs() == (y - 14).abs()) {
+          frame.bgra[k + 2] = 255;
+        }
+      }
+    }
+    final decisions = <Map<String, Object>>[];
+    final index = QuadIndex()
+      ..add('item', _icon(155, 99, 42), 1, 1, single: true);
+    final result = index.read(
+      frame,
+      layout: const QuadLayout(0, 0),
+      decisions: decisions,
+    )!;
+    expect(decisions.first['decision'], 'waystone');
+    expect(result.stackSizes, {1: 1});
+    expect(result.pending, isEmpty);
+  });
+  test(
     'vendor and Ritual offers use distinct rectangular grids and ignore the footer',
     () async {
       for (final (tab, inset, top, rows) in const [

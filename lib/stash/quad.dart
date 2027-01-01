@@ -320,6 +320,15 @@ class QuadIndex {
     }
   }
 
+  // On Quad the count and the III label obscure most of the centre.
+  static Uint8List _outsideTier(Uint8List pixels) => Uint8List.fromList([
+    for (var y = 0; y < 14; y++)
+      for (var x = 0; x < 14; x++)
+        if (!(y < 8 && x >= 3 && x <= 7 ||
+            y >= 3 && y <= 10 && x >= 4 && x <= 12))
+          for (var c = 0; c < 3; c++) pixels[(y * 14 + x) * 3 + c],
+  ]);
+
   _Match? _match(_Board board, int col, int row) {
     var best = 0.0;
     _Size size = (1, 1);
@@ -359,14 +368,42 @@ class QuadIndex {
       final (shape, mask) = group.key;
       if (!board.fits(col, row, shape)) continue;
       final pixels = board.sample(col, row, shape, mask);
+      final tiered =
+          board.side == 24 &&
+              shape == (1, 1) &&
+              !mask &&
+              board.tier(col, row) > 1
+          ? _outsideTier(pixels)
+          : null;
       final socketed =
           shape == (2, 1) &&
           board.hasSocket(col, row) &&
           board.hasSocket(col + 1, row);
       for (final item in group.value) {
-        final score = socketed
+        var score = socketed
             ? _contrastScore(pixels, item.pixels, socketed: true)
             : similarity(pixels, item.pixels);
+        if (tiered != null && _tiers.containsKey(item.id) && score >= .74) {
+          final visible = similarity(tiered, _outsideTier(item.pixels));
+          if (visible >= .88 && visible > score) score = visible;
+        }
+        // A four-digit stack spans the whole upper half of a Quad cell.
+        // Require independent confirmation from the digits before using
+        // the lower half alone, never infer a stack from colour alone.
+        if (board.side == 24 &&
+            shape == (1, 1) &&
+            !mask &&
+            item.id == 'verisium') {
+          const start = 7 * 14 * 3;
+          final lower = similarity(
+            Uint8List.sublistView(pixels, start),
+            Uint8List.sublistView(item.pixels, start),
+          );
+          if (lower > .91 &&
+              board.quantity(col, row, 1, wideStack: true) != null) {
+            score = lower;
+          }
+        }
         if (score < .69) continue;
         if (score > best) {
           best = score;
@@ -486,6 +523,10 @@ class QuadIndex {
     for (var i = 0; i < board.occupied.length; i++) {
       if (!board.occupied[i]) continue;
       final x = i % layout.cells, y = i ~/ layout.cells;
+      if (!layout.tab.offers && board.corruptedWaystone(x, y)) {
+        decisions?.add({'slot': i, 'decision': 'waystone'});
+        continue;
+      }
       final marked = layout.tab.offers ? _markedOffer(board, x, y) : null;
       var match = marked;
       if ((layout.tab == StashTab.favours || marked != null) &&
@@ -577,7 +618,10 @@ class QuadIndex {
                   !layout.tab.offers &&
                   board.noStackLabel(x, y, match.size, _art[first.id]!))
           ? 1
-          : board.quantity(x, y, tier) ??
+          : (layout.cells == 24 && first.id == 'verisium'
+                    ? board.quantity(x, y, tier, wideStack: true)
+                    : null) ??
+                board.quantity(x, y, tier) ??
                 (layout.tab == StashTab.favours
                     ? board.quantity(x, y, tier, gain: 2) ??
                           board.quantity(x, y, tier, gain: 4)
@@ -690,10 +734,45 @@ class QuadLayout {
     return best;
   }
 
+  // The backpack is anchored to the right edge, independent of the
+  // left-hand window. Check both the title and the dark gold counter
+  // before looking for dividers. Don't depend on the language or balance.
+  static QuadLayout? inventoryTitle(StashFrame frame) {
+    if (!frame.valid) return null;
+    final s = scale(frame.height);
+    final p = frame.bgra;
+    int at(int right, int y) =>
+        4 * ((y * s).floor() * frame.width + frame.width - (right * s).round());
+    var title = 0;
+    for (final x in const [254, 274, 434, 454]) {
+      for (final y in const [67, 75, 82]) {
+        final k = at(x, y);
+        if (p[k + 2] > 160 && p[k + 1] > 130 && p[k + 2] > p[k] + 35) {
+          title++;
+        }
+      }
+    }
+    if (title < 7) return null;
+    var dark = 0, gold = 0;
+    for (var x = 586; x <= 688; x += 2) {
+      for (var y = 931; y <= 949; y += 2) {
+        final k = at(x, y);
+        if (p[k + 2] < 30 && p[k + 1] < 30 && p[k] < 30) dark++;
+        if (p[k + 2] > 90 && p[k + 1] > 65 && p[k + 2] > p[k] + 40) gold++;
+      }
+    }
+    if (dark < 280 || gold < 5) return null;
+    return QuadLayout(
+      (frame.width / s).round() - 709,
+      497,
+      tab: StashTab.inventory,
+    );
+  }
+
   // Hover tints the slot background green while the item's tooltip covers
   // other offers. Sample the perimeter so green artwork alone isn't enough.
   bool hoveredOffer(StashFrame frame) {
-    if (!tab.offers) return false;
+    if (!tab.offers && tab != StashTab.inventory) return false;
     final s = scale(frame.height);
     final p = frame.bgra;
     for (var row = 0; row < tab.rows; row++) {
@@ -731,7 +810,13 @@ class QuadLayout {
       var best = 0;
       int? offset;
       // The folder bar moves only the horizontal dividers, not the pitch.
-      for (final origin in [0, if (!vertical && !tab.offers) 38]) {
+      final inventory = tab == StashTab.inventory;
+      final minHits = inventory && vertical ? 11 : 30;
+      final minLines = inventory && !vertical ? 2 : 6;
+      for (final origin in [
+        0,
+        if (!vertical && !tab.offers && !inventory) 38,
+      ]) {
         for (final delta in const [0, -1, 1, -2, 2, -3, 3, -4, 4]) {
           final shift = origin + delta;
           var votes = 0, lines = 0;
@@ -750,10 +835,10 @@ class QuadLayout {
                 }
               }
             }
-            if (hits >= 30) lines++;
+            if (hits >= minHits) lines++;
             votes += hits;
           }
-          if (lines >= 6 && votes > best + 48) {
+          if (lines >= minLines && votes > best + (inventory ? 12 : 48)) {
             best = votes;
             offset = shift;
           }
@@ -781,7 +866,12 @@ class QuadLayout {
       final y = axis(shop, false, tab);
       if (y == null) continue;
       final x = axis(shop, true, tab);
-      if (x != null) return QuadLayout(dx + x, dy + y, tab: tab);
+      if (x != null) {
+        // Only four horizontal separators, often covered by artwork. Use
+        // the right-anchored origin once both axes confirm the backpack.
+        if (tab == StashTab.inventory) return panel;
+        return QuadLayout(dx + x, dy + y, tab: tab);
+      }
     }
     return null;
   }
@@ -964,6 +1054,47 @@ class _Board {
     );
   }
 
+  // Corrupted waystones have bright red Roman numerals over a dark
+  // centre surrounded by a bronze rim. Red artwork alone (Vaal) is not
+  // enough. The tier sits at the bottom right in a full-size cell.
+  bool corruptedWaystone(int col, int row) {
+    final pixels = sample(col, row, (1, 1), false, raw: true);
+    var red = 0, bronze = 0, dark = 0;
+    for (var y = 0; y < 14; y++) {
+      for (var x = 0; x < 14; x++) {
+        final k = (y * 14 + x) * 3;
+        final r = pixels[k], g = pixels[k + 1], b = pixels[k + 2];
+        if (y < 3 || x < 2 || x > 11) {
+          if (r > 70 && g > 40 && r > b * 1.5) bronze++;
+        }
+        if (side == 24
+            ? y >= 4 && y <= 10 && x >= 2 && x <= 11
+            : y >= 9 && x >= 6) {
+          if (r > 140 && g < 40 && b < 40) red++;
+          if (r < 60 && g < 50 && b < 50) dark++;
+        }
+      }
+    }
+    if (bronze < 20) return false;
+    if (side == 24) return red >= 4 && dark >= 15;
+    // Thin red strokes disappear in the downsampled corner on a 12-wide grid.
+    var strokes = 0;
+    for (var y = 36; y < 53; y++) {
+      for (var x = 25; x < 54; x++) {
+        final k = _offset(
+          QuadLayout.left(col) + x / 2,
+          QuadLayout.top(row) + y / 2,
+        );
+        if (frame.bgra[k + 2] > 155 &&
+            frame.bgra[k + 1] < 35 &&
+            frame.bgra[k] < 35) {
+          strokes++;
+        }
+      }
+    }
+    return strokes >= 16 && dark >= 5;
+  }
+
   int tier(int col, int row) {
     var bars = 0, previous = false;
     if (side == 12) {
@@ -1003,15 +1134,24 @@ class _Board {
         : 1;
   }
 
-  int? quantity(int col, int row, int tier, {double gain = 1}) {
+  int? quantity(
+    int col,
+    int row,
+    int tier, {
+    double gain = 1,
+    bool wideStack = false,
+  }) {
     if (side == 12) {
       final patch = frame.patch(
         18 + layout.dx + col * 56 + 28,
         135 + layout.dy + row * 56 + 28,
+        step: layout.tab == StashTab.inventory ? 1.01 : 1,
         factor: s,
         gain: gain,
       );
-      if (layout.tab == StashTab.regular && frame.height < 1000) {
+      if ((layout.tab == StashTab.regular ||
+              layout.tab == StashTab.inventory) &&
+          frame.height < 1000) {
         // Check the outline before accepting a bright facet as another digit.
         return stackSize(patch, lowResolution: true, fragments: true) ??
             stackSize(patch);
@@ -1026,8 +1166,10 @@ class _Board {
         step: step,
         factor: s,
       );
-      final n = stackSize(patch, quad: true, tier: tier);
-      if (n != null) votes[n] = (votes[n] ?? 0) + 1;
+      final n = stackSize(patch, quad: true, tier: tier, wideStack: wideStack);
+      if (n != null && (!wideStack || n >= 1000)) {
+        votes[n] = (votes[n] ?? 0) + 1;
+      }
     }
     if (frame.height < 950 && (votes.length > 1 || tier > 1)) return null;
     return votes.entries.where((e) => e.value >= 2).firstOrNull?.key;

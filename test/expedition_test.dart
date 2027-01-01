@@ -767,7 +767,7 @@ void main() {
       expect(shortcutLabel(hotkey, false), 'Ctrl+Space');
       ShortcutTarget? rebinding;
       var closed = false;
-      var ritual = false, vendor = false;
+      var ritual = false, vendor = false, inventory = true;
       num minimum = 10;
       var thresholdUnit = 'chaos';
       expect(shortcutLabel(scanShortcut(), true), 'Ctrl+Q');
@@ -797,6 +797,8 @@ void main() {
               onConfigure: exp.configure,
               ritual: ritual,
               vendor: vendor,
+              inventory: inventory,
+              onInventory: (value) => inventory = value,
               onRitual: (value) => ritual = value,
               onVendor: (value) => vendor = value,
               minimum: minimum,
@@ -830,6 +832,12 @@ void main() {
       await tester.tap(toggle);
       await tester.pump();
       expect(exp.enabled, isFalse);
+      final backpack = find.byKey(const ValueKey('auto-inventory'));
+      await tester.ensureVisible(backpack);
+      await tester.tap(backpack);
+      await tester.pump();
+      expect(inventory, isFalse);
+      expect(ritual || vendor || exp.enabled, isFalse);
       for (final id in ['auto-ritual', 'auto-vendor']) {
         final button = find.byKey(ValueKey(id));
         await tester.ensureVisible(button);

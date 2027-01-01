@@ -22,6 +22,7 @@ add_executable(${BINARY_NAME} WIN32
   $<TARGET_OBJECTS:expedition_scan>
   "expedition_overlay.cpp"
   "flutter_window.cpp"
+  "game_input.cpp"
   "main.cpp"
   "startup_notice.cpp"
   "utils.cpp"

@@ -24,7 +24,8 @@ class UniqueVariant {
     final key = uniqueKey(title);
     return key == uniqueKey(en) ||
         key == uniqueKey(ru) ||
-        (en == 'Thunderfist' && key == 'громовой кулак');
+        (en == 'Thunderfist' && key == 'громовой кулак') ||
+        (en == 'Wings of Caelyn' && key == 'крылья кейлин');
   }
 }
 

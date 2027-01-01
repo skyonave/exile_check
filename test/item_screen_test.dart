@@ -313,7 +313,7 @@ void main() {
     expect(empty.report().error, 'parse_failed');
   });
 
-  testWidgets('waystone compares T15 and both bonuses on the first search', (
+  testWidgets('waystone defaults to T15 and both monster bonuses', (
     tester,
   ) async {
     await show(tester, 'waystone');
@@ -324,14 +324,19 @@ void main() {
     expect(market.lastExact, isFalse);
     expect(market.requests.single, [
       'map_tier 15',
-      'map_iir 12',
       'map_magic_monsters 13',
+      'map_rare_monsters 19',
     ]);
+    await tester.tap(find.text('Редкость предметов'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Размер групп монстров'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('submit')));
     await tester.pumpAndSettle();
-    expect(market.requests.last, contains('map_packsize 17'));
+    expect(
+      market.requests.last,
+      containsAll(['map_iir 12', 'map_packsize 17']),
+    );
   });
 
   testWidgets(
@@ -451,6 +456,40 @@ void main() {
     expect(find.textContaining('poe.ninja'), findsOneWidget);
     expect(find.byKey(const ValueKey('submit')), findsNothing);
     expect(market.requests, isEmpty);
+  });
+
+  testWidgets('quality stays visible and only filters on request', (
+    tester,
+  ) async {
+    for (final (fixture, value) in [
+      ('body', 0),
+      ('trap', 15),
+      ('skill_gem', 0),
+    ]) {
+      await show(tester, fixture);
+      final row = find.ancestor(
+        of: find.text('Качество'),
+        matching: find.byType(FilterRow),
+      );
+      final filter = tester.widget<FilterRow>(row).filter;
+      expect(filter.value, value);
+      expect(filter.enabled, isFalse);
+      if (value == 0) {
+        expect(
+          find.descendant(of: row, matching: find.text('0%')),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(find.text('Качество'));
+      await tester.pumpAndSettle();
+      final bounds = find.descendant(of: row, matching: find.byType(TextField));
+      await tester.enterText(bounds.first, '20');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('submit')));
+      await tester.pumpAndSettle();
+      expect(market.requests.last, contains('quality 20'));
+      expect(filter.value, value);
+    }
   });
 
   testWidgets('skill gems search the selected level and gem sockets', (
@@ -698,8 +737,8 @@ void main() {
     await show(tester, 'flask');
     expect(
       find.byType(Checkbox),
-      findsNWidgets(4),
-    ); // ilvl, hybrid, empty suffix and total
+      findsNWidgets(5),
+    ); // ilvl, quality, hybrid, empty suffix and total
     expect(hybridCheckbox(), findsOneWidget);
     expect(find.text('Наличие'), findsNothing);
     expect(find.text('Найти · 1'), findsOneWidget);

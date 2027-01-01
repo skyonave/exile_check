@@ -33,6 +33,8 @@ class SettingsPanel extends StatelessWidget {
     required this.onConfigure,
     required this.ritual,
     required this.vendor,
+    required this.inventory,
+    required this.onInventory,
     required this.onRitual,
     required this.onVendor,
     required this.minimum,
@@ -40,8 +42,8 @@ class SettingsPanel extends StatelessWidget {
     required this.onMinimum,
   });
   final Expedition expedition;
-  final bool ritual, vendor;
-  final ValueChanged<bool> onRitual, onVendor;
+  final bool ritual, vendor, inventory;
+  final ValueChanged<bool> onRitual, onVendor, onInventory;
   final num minimum;
   final String minimumCurrency;
   final void Function(num, String) onMinimum;
@@ -260,6 +262,7 @@ class SettingsPanel extends StatelessWidget {
           'expedition=${expedition.status.name}',
           'ritual=$ritual',
           'vendor=$vendor',
+          'inventory=$inventory',
           if (diagnostics.lastErrorCode case final code?) 'lastError=$code',
           if (updates.failed || updates.installing)
             'update=${updates.stage.name}',
@@ -463,6 +466,12 @@ class SettingsPanel extends StatelessWidget {
                                   vendor,
                                   onVendor,
                                 ),
+                                toggle(
+                                  'auto-inventory',
+                                  t('Инвентарь', 'Inventory'),
+                                  inventory,
+                                  onInventory,
+                                ),
                               ],
                             ),
                           ),
@@ -522,7 +531,7 @@ class SettingsPanel extends StatelessWidget {
                                       'Экспедиция · $status',
                                       'Expedition · $status',
                                     )
-                                  : ritual || vendor
+                                  : ritual || vendor || inventory
                                   ? t(
                                       'Цены появятся после закрытия меню.',
                                       'Close settings to see prices.',

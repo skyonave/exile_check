@@ -30,7 +30,7 @@ struct Layer {
   }
 };
 
-Layer prices, highlight, offers, offerMarks, bookReport;
+Layer prices, highlight, offers, offerMarks, bookReport, inventory;
 HWND checker = nullptr;
 flutter::BinaryMessenger* overlayMessenger = nullptr;
 
@@ -101,6 +101,7 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
   if (msg == WM_TIMER) {
     auto& layer = book ? bookReport : hwnd == highlight.window ? highlight :
                   hwnd == offerMarks.window ? offerMarks :
+                  hwnd == inventory.window ? inventory :
                   hwnd == offers.window ? offers : prices;
     POINT origin{};
     if (!Locate(layer, origin)) {
@@ -238,6 +239,7 @@ void RegisterLayer(flutter::BinaryMessenger* messenger, const char* channel_name
 
 void ClearGameOverlays() {
   bookReport.Clear();
+  inventory.Clear();
   prices.Clear();
   offers.Clear();
   offerMarks.Clear();
@@ -251,6 +253,7 @@ void RegisterGameOverlays(flutter::BinaryMessenger* messenger, HWND owner) {
   overlayMessenger = messenger;
   RegisterLayer(messenger, "exile_check/expedition", prices);
   RegisterLayer(messenger, "exile_check/book_report", bookReport);
+  RegisterLayer(messenger, "exile_check/inventory", inventory);
   RegisterLayer(messenger, "exile_check/offers", offers);
   RegisterLayer(messenger, "exile_check/offer_marks", offerMarks);
   RegisterLayer(messenger, "exile_check/stash", highlight);

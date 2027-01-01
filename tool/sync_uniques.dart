@@ -36,6 +36,7 @@ const _translations = {
   'Forgotten By Time': 'Забытые временем',
   'Guiding Palm': 'Направляющая длань',
   'The Dancing Dervish': 'Танцующий дервиш',
+  'Wings of Caelyn': 'Крылья Кейлина',
   "Wylund's Stake": 'Доля Вилунда',
 };
 

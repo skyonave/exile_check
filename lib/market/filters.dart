@@ -214,6 +214,13 @@ class Criterion {
           'Empty slots must be an integer from 0 to $limit',
         );
       }
+      if (id == 'quality' && (n < 0 || n % 1 != 0)) {
+        throw const MarketError(
+          'Качество должно быть целым и неотрицательным',
+          null,
+          'Quality must be a non-negative integer',
+        );
+      }
       if (id == 'ilvl' && (n < 1 || n > 100 || n % 1 != 0)) {
         throw const MarketError(
           'Уровень предмета от 1 до 100',
@@ -282,7 +289,7 @@ class Criterion {
         value: value,
         property: p,
         group: field == Field.quality ? 'type_filters' : 'misc_filters',
-      )..enabled = value > 0;
+      )..enabled = field != Field.quality && value > 0;
       filter.scale = null;
       result.add(filter);
     }
@@ -319,10 +326,46 @@ class Criterion {
       filter.enabled =
           tier ||
           (value > 0 &&
-              (entry.key == Field.itemRarity ||
+              (entry.key == Field.monsterRarity ||
                   entry.key == Field.monsterEffectiveness));
       yield filter;
     }
+  }
+
+  /// Initial editor state, including optional filters missing from the copy.
+  static List<Criterion> forSearch(PoeItem item) {
+    final filters = from(item);
+    final normal = item.rarity == Rarity.normal;
+    final magic = item.rarity == Rarity.magic;
+    if ((normal || magic) && !item.isTablet && !item.isWaystone) {
+      filters.where((f) => f.id == 'ilvl').firstOrNull?.enabled = true;
+    }
+    final sockets = filters.where((f) => f.id == 'rune_sockets').firstOrNull;
+    if (sockets != null) {
+      final count = item.sockets.length;
+      final limit = item.baseSocketLimit;
+      sockets.enabled =
+          (normal && count > 0) || (magic && limit != null && count > limit);
+    } else if (item.rarity != Rarity.unique && item.baseSocketLimit != null) {
+      filters.add(Criterion('Sockets', 'rune_sockets', value: 0)..min = '1');
+    }
+    // Append new rows so existing snapshot indices stay valid.
+    if (item.quality == null && item.supportsQuality) {
+      filters.add(
+        Criterion(
+          item.english ? 'Quality' : 'Качество',
+          'quality',
+          value: 0,
+          group: 'type_filters',
+        ),
+      );
+    }
+    if (item.rarity != Rarity.unique) {
+      for (final filter in filters.where((f) => f.preferPseudo)) {
+        filter.enabled = true;
+      }
+    }
+    return filters;
   }
 
   static List<Criterion> from(PoeItem item) {
@@ -405,7 +448,6 @@ class Criterion {
     final section = itemSection(item.itemClass);
     final waystone = section == 'Waystones';
     if (waystone) result.addAll(_waystone(item));
-    final jewellery = const {'Rings', 'Amulets', 'Belts'}.contains(section);
     for (final p in item.properties) {
       if (waystone && p.field == Field.waystoneTier) continue;
       if (p.field == Field.skill) {
@@ -444,7 +486,7 @@ class Criterion {
               Field.waystoneTier => 'map_filters',
               _ => 'equipment_filters',
             },
-          )..enabled = jewellery && p.field == Field.quality && v > 0,
+          ),
         );
       }
     }
@@ -606,6 +648,10 @@ String _normal(String text) => keyOf(text)
     )
     .replaceFirst('has +# charm slots', 'has +# charm slot')
     .replaceFirst('has # charm slots', 'has # charm slot')
+    .replaceFirst(
+      'charms gain # charges per second',
+      'charms gain # charge per second',
+    )
     .replaceFirst('# metres to ', '# metre to ')
     .replaceFirst(
       'you can apply an additional curse',
@@ -807,6 +853,14 @@ class StatIndex {
   static String _increasedKey(String key) => key
       .replaceFirst('#% reduced ', '#% increased ')
       .replaceFirst('#% уменьшение ', '#% увеличение ')
+      .replaceFirst(
+        '#% снижение требований к характеристикам',
+        '#% увеличение требований к характеристикам',
+      )
+      .replaceFirst(
+        '#% ослабление влияния замедления от отрицательных эффектов на вас',
+        '#% усиление влияния замедления от отрицательных эффектов на вас',
+      )
       .replaceFirst('#% less ', '#% more ')
       .replaceFirst('на #% меньше ', 'на #% больше ')
       .replaceFirst('minions revive #% slower', 'minions revive #% faster')

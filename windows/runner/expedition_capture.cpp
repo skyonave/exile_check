@@ -44,7 +44,7 @@ struct AcquiredFrame {
 
 // Last resort for flip-model games where both GDI reads returned black.
 // Only the reward crop leaves GPU memory. No capture session survives the poll.
-bool ReadExpeditionDxgi(HWND game, POINT origin, int width, int height, void* dest) {
+bool ReadExpeditionDxgi(HWND game, POINT origin, int width, int height, void* dest, int offset) {
   ComPtr<IDXGIAdapter1> adapter;
   ComPtr<IDXGIOutput1> output;
   D3D11_BOX box{};
@@ -61,7 +61,7 @@ bool ReadExpeditionDxgi(HWND game, POINT origin, int width, int height, void* de
   ComPtr<IDXGIResource> resource;
   if (FAILED(session->AcquireNextFrame(100, &info, &resource))) return false;
   AcquiredFrame release{session.Get()};
-  POINT now{};
+  POINT now{offset, 0};
   if (game != GetForegroundWindow() || !ClientToScreen(game, &now) ||
       now.x != origin.x || now.y != origin.y) return false;
   ComPtr<ID3D11Texture2D> source, staging;

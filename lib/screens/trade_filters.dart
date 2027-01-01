@@ -137,7 +137,9 @@ class _FilterRowState extends State<FilterRow> {
             PropertyValue(part.property!)
           else
             Text(
-              context.fmt(part.value!),
+              part.id == 'quality'
+                  ? '${context.fmt(part.value!)}%'
+                  : context.fmt(part.value!),
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
           if (part.at20 case final value?) ...[
@@ -410,7 +412,11 @@ class _FilterRowState extends State<FilterRow> {
             if (part.slotLimit != null) ...[
               FilteringTextInputFormatter.digitsOnly,
               LengthLimitingTextInputFormatter(1),
-            ] else if (part.id == 'ilvl' || part.id == 'gem_level') ...[
+            ] else if (const {
+              'ilvl',
+              'gem_level',
+              'quality',
+            }.contains(part.id)) ...[
               FilteringTextInputFormatter.digitsOnly,
               LengthLimitingTextInputFormatter(3),
             ] else

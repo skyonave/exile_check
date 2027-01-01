@@ -109,7 +109,13 @@ void main() {
         'gem_sockets': {'min': 5},
         'corrupted': {'option': 'true'},
       });
-      expect(groups['type_filters']['filters'], {
+      expect(groups, isNot(contains('type_filters')));
+      final filters = Criterion.forSearch(item);
+      final quality = filters.singleWhere((f) => f.id == 'quality');
+      expect(quality.enabled, isFalse);
+      quality.enabled = true;
+      final selected = buildQuery(item, item.baseType!, filters, null)['query'];
+      expect(selected['filters']['type_filters']['filters'], {
         'quality': {'min': 20},
       });
     }

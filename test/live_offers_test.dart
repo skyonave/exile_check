@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/market/ninja.dart';
 import 'package:exile_check/stash/live_offers.dart';
+import 'package:exile_check/stash/inventory_overlay.dart';
 import 'package:exile_check/stash/offer_overlay.dart';
 import 'package:exile_check/stash/quad.dart';
 import 'package:exile_check/stash/reader.dart';
@@ -87,6 +88,66 @@ void main() {
       },
     );
   });
+
+  testWidgets(
+    'inventory totals stacks, skips unpriced items and clears on disable',
+    (tester) async {
+      tab = StashTab.inventory;
+      roll = 3;
+      live.configureInventory(true, 'exalted');
+      await tester.pump();
+      addTearDown(live.dispose);
+      final page = pages.single;
+      expect(page.tab, StashTab.inventory);
+      expect(page.minimum, 0);
+      expect(inventorySummary(page.rows), (total: 6, priced: 1));
+      roll++;
+      waiting = Completer();
+      await tester.pump(poll);
+      expect(visible, isFalse);
+      waiting!.complete({});
+      await tester.pump();
+      expect(inventorySummary(pages.last.rows), (total: null, priced: 0));
+      live.configureInventory(false, 'exalted');
+      expect(visible, isFalse);
+      final stopped = scans;
+      await tester.pump(poll);
+      expect(scans, stopped);
+      live.dispose();
+    },
+  );
+
+  testWidgets(
+    'inventory bitmap fits between gold and mana and has no click targets',
+    (tester) async {
+      const channel = MethodChannel('exile_check/inventory');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <List>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.arguments as List);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      tab = StashTab.inventory;
+      live.configureInventory(true, 'exalted');
+      await tester.pump();
+      live.dispose();
+      await tester.runAsync(() async {
+        final page = pages.single;
+        await InventoryOverlay.paint(page, () => false, true);
+        expect(calls, isEmpty);
+        await InventoryOverlay.paint(page, () => true, false);
+      });
+      final args = calls.single;
+      expect(args, hasLength(8));
+      expect(args[1], viewport.width - 572);
+      expect(args[2], 927);
+      expect(args[3], inInclusiveRange(100, 320));
+      expect(args[4], 27);
+      expect(args[5], hasLength(args[3] * args[4] * 4));
+    },
+  );
 
   testWidgets('overlay report is tied to one active page and deduplicated', (
     tester,

@@ -98,7 +98,13 @@ bool isGameWindow(win.HWND window) => using((arena) {
 });
 
 class GameShortcuts {
-  GameShortcuts(this.bindings, {required this.scanKey, required this.onScan});
+  GameShortcuts(
+    this.bindings, {
+    required this.scanKey,
+    required this.onScan,
+    this.onGame,
+  });
+  final void Function(int window)? onGame;
   final HotKey? scanKey;
   final void Function(HotKey) onScan;
   final List<ChatBinding> bindings;
@@ -109,7 +115,7 @@ class GameShortcuts {
   win.HWND? _last;
   void start() {
     if (_timer != null ||
-        (bindings.isEmpty && scanKey == null) ||
+        (bindings.isEmpty && scanKey == null && onGame == null) ||
         !Platform.isWindows) {
       return;
     }
@@ -129,7 +135,9 @@ class GameShortcuts {
     try {
       if (!isGameWindow(current)) {
         await _clear();
-      } else if (_registered.isEmpty) {
+      } else {
+        onGame?.call(current.address);
+        if (_registered.isNotEmpty) return;
         final key = scanKey;
         if (key != null && _timer != null && shortcutFree(key)) {
           await registerShortcut(key, (k) {

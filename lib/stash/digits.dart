@@ -48,6 +48,7 @@ int? stackSize(
   Uint8List patch, {
   bool lowResolution = false,
   bool quad = false,
+  bool wideStack = false,
   bool compact = false,
   bool fragments = false,
   bool brightArt = false,
@@ -58,7 +59,7 @@ int? stackSize(
   var value = 0;
   var left = 4;
   var top = 2;
-  for (var n = 0; n < (quad ? 3 : 5); n++) {
+  for (var n = 0; n < (quad ? (wideStack ? 4 : 3) : 5); n++) {
     var score = 0.0, best = -1, x0 = 0, y0 = 0;
     // At fractional scales the first glyph can start flush with the patch.
     final minY = checkOutline && n == 0 ? 0 : math.max(0, top - 1);
@@ -139,7 +140,7 @@ int? stackSize(
       break;
     }
     if (score < threshold) break;
-    if (quad && n == 2 && (tier > 1 || score < .83)) break;
+    if (quad && n >= 2 && (tier > 1 || score < (wideStack ? .79 : .83))) break;
     if (quad && tier > 1 && n >= 1 && x0 >= 18) break;
     value = value * 10 + digit;
     left = x0 + _advance[digit];

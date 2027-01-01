@@ -14,6 +14,59 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   const parser = ItemParser();
+  test('magic bases select only extra sockets, using the full count', () {
+    for (final (header, limit) in [
+      ('Item Class: Boots\nRarity: Magic\nFine Boots', 1),
+      ('Класс предмета: Перчатки\nРедкость: Волшебный\nПерчатки', 1),
+      ('Item Class: Spears\nRarity: Magic\nSpear', 1),
+      ('Item Class: Body Armours\nRarity: Magic\nPlate', 2),
+      ('Item Class: Bows\nRarity: Magic\nBow', 2),
+      ('Класс предмета: Ловушки\nРедкость: Магический\nЛовушка', 2),
+      ('Item Class: Talismans\nRarity: Magic\nTalisman', 2),
+    ]) {
+      for (var count = 0; count <= limit + 1; count++) {
+        final item = parser.tryParse(
+          [
+            header,
+            if (count > 0) 'Sockets: ${List.filled(count, 'S').join(' ')}',
+            'Item Level: 80',
+          ].join('\n--------\n'),
+        )!;
+        final filters = Criterion.forSearch(item);
+        final sockets = filters.singleWhere((f) => f.id == 'rune_sockets');
+        expect(sockets.enabled, count > limit, reason: '$header at $count');
+        final query = buildQuery(
+          item,
+          'Base',
+          filters,
+          null,
+          exactBase: true,
+        )['query'];
+        final groups = query['filters'];
+        expect(groups['type_filters']['filters']['ilvl'], {'min': 80});
+        expect(
+          groups['equipment_filters']?['filters']['total_augment_sockets'],
+          count > limit ? {'min': count} : null,
+        );
+      }
+    }
+  });
+
+  test('regular sockets stay selected for normal bases, optional for rares', () {
+    for (final (rarity, count, enabled) in [
+      ('Normal', 1, true),
+      ('Normal', 2, true),
+      ('Rare', 2, false),
+      ('Unique', 2, false),
+    ]) {
+      final item = parser.tryParse(
+        'Item Class: Boots\nRarity: $rarity\nBoots\n--------\nSockets: ${List.filled(count, 'S').join(' ')}',
+      )!;
+      final sockets = Criterion.forSearch(item).singleWhere((f) => f.sockets);
+      expect(sockets.enabled, enabled);
+    }
+  });
+
   test(
     'normal equipment keeps the title but searches the unqualified base, sockets and ilvl',
     () {

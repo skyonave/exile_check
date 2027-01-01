@@ -37,8 +37,8 @@ void main() {
       });
       expect(query()['filters']['map_filters']['filters'], {
         'map_tier': {'min': 15, 'max': 15},
-        'map_iir': {'min': 12},
         'map_magic_monsters': {'min': 13},
+        'map_rare_monsters': {'min': 19},
       });
       expect(query()['stats'][0]['filters'], isEmpty);
       expect(fs.where((f) => f.section == FilterSection.affixes), hasLength(4));
@@ -52,6 +52,7 @@ void main() {
       expect(query()['filters']['map_filters']['filters'], {
         'map_tier': {'min': 15, 'max': 15},
         'map_iir': {'min': 10, 'max': 25},
+        'map_rare_monsters': {'min': 19},
         'map_packsize': {'min': 17},
         'map_bonus': {'min': 60},
         'map_revives': {'min': 2},
@@ -80,6 +81,11 @@ Item Level: 82''';
       final item = parse(raw).item;
       final fs = Criterion.from(item);
       expect(fs.first.range, {'min': 4, 'max': 4});
+      expect(fs.where((f) => f.enabled).map((f) => f.id), [
+        'map_tier',
+        'map_magic_monsters',
+        'map_rare_monsters',
+      ]);
       for (final f in fs.where((f) => f.group == 'map_filters')) {
         f.enabled = true;
       }
@@ -105,6 +111,24 @@ Item Level: 82''';
       );
     },
   );
+
+  test('missing or zero monster rarity never selects item rarity', () {
+    for (final line in ['', 'Monster Rarity: +0%']) {
+      final item = parse('''Item Class: Waystones
+Rarity: Normal
+Waystone (Tier 15)
+--------
+Item Rarity: +15%
+Monster Effectiveness: +13%
+$line''').item;
+      final filters = Criterion.forSearch(item);
+      final query = buildQuery(item, item.title, filters, null)['query'];
+      expect(query['filters']['map_filters']['filters'], {
+        'map_tier': {'min': 15, 'max': 15},
+        'map_magic_monsters': {'min': 13},
+      });
+    }
+  });
 
   PriceCheck cur(String name) => parse(
     'Item Class: Stackable Currency\nRarity: Currency\n$name Orb\n--------\nStack Size: 4/10',
@@ -645,7 +669,7 @@ Item Level: 82''';
       }
     },
   );
-  test('jewellery quality is a removable Trade minimum in both locales', () async {
+  test('jewellery quality is an opt-in Trade minimum in both locales', () async {
     for (final (header, label, quality) in [
       (
         'Класс предмета: Кольца\nРедкость: Редкий\nГипнотический кастет\nРадужное кольцо',
@@ -671,8 +695,9 @@ Item Level: 82''';
       final filters = Criterion.from(check.item);
       final filter = filters.singleWhere((f) => f.id == 'quality');
       expect(filter.label, label);
-      expect(filter.enabled, isTrue);
+      expect(filter.enabled, isFalse);
       expect(filter.section, FilterSection.base);
+      filter.enabled = true;
       var sent = false;
       final trade = Trade(
         cache((uri, {body, etag}) async {

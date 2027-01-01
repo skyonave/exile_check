@@ -304,39 +304,42 @@ struct Capture {
 
 // GetDC(game) can contain only the black swap-chain background. Read the
 // visible client crop in physical pixels instead. Never OCR a stale location.
-bool activeCrop(HWND game, int w, int h, POINT& origin) {
+bool activeCrop(HWND game, int w, int h, POINT& origin, int offset) {
   RECT client{};
-  origin = {};
+  origin = {offset, 0};
   return game == GetForegroundWindow() && IsWindowVisible(game) &&
          !IsIconic(game) && GetClientRect(game, &client) &&
-         client.right >= w && client.bottom == h && ClientToScreen(game, &origin);
+         client.right >= w + offset && client.bottom == h && ClientToScreen(game, &origin);
 }
 
 // Both readers use the same foreground checks and renderer fallbacks.
-int captureFrame(HWND game, Capture& dc, Frame& frame, int* method, int requested_width = 0) {
+int captureFrame(HWND game, Capture& dc, Frame& frame, int* method,
+                 int requested_width = 0, bool right = false) {
   *method = 0;
   RECT area{};
   if (!game || game != GetForegroundWindow() || IsIconic(game) ||
       !GetClientRect(game, &area) || area.bottom < 500 || area.bottom > 8640) return 0;
   const int h = area.bottom;
-  const int w = std::min<int>(area.right, std::max(h * 82 / 100, requested_width));
+  const int w = std::min<int>(area.right, right ? requested_width :
+                             std::max(h * 82 / 100, requested_width));
+  const int offset = right ? area.right - w : 0;
   if (w < h/2) return 0;
   if (!dc.initialize(w, h)) return -4;
   POINT origin{}, after{};
-  if (!activeCrop(game, w, h, origin)) return 0;
+  if (!activeCrop(game, w, h, origin, offset)) return 0;
   frame = {w, h, static_cast<const RGBQUAD*>(dc.bits)};
   *method = 1;
-  if (!dc.read(game, {}, frame)) {
-    if (!activeCrop(game, w, h, origin)) return 0;
+  if (!dc.read(game, {offset, 0}, frame)) {
+    if (!activeCrop(game, w, h, origin, offset)) return 0;
     *method = 2;
     if (!dc.read(nullptr, origin, frame)) {
       *method = 3;
-      if (!activeCrop(game, w, h, origin)) return 0;
-      if (!ReadExpeditionDxgi(game, origin, w, h, dc.bits)) return -5;
+      if (!activeCrop(game, w, h, origin, offset)) return 0;
+      if (!ReadExpeditionDxgi(game, origin, w, h, dc.bits, offset)) return -5;
       if (!hasImage(frame)) return -3;
     }
   }
-  if (!activeCrop(game, w, h, after) ||
+  if (!activeCrop(game, w, h, after, offset) ||
       origin.x != after.x || origin.y != after.y) return 0;
   return 1;
 }
@@ -386,15 +389,14 @@ extern "C" __declspec(dllexport) DWORD ExileInstallOcr(int language) noexcept {
   } catch (...) { return ERROR_GEN_FAILURE; }
 }
 
-extern "C" __declspec(dllexport) int ExileStash(HWND game, RGBQUAD* buffer,
-                                               int width, int height) noexcept {
+static int CaptureGrid(HWND game, RGBQUAD* buffer, int width, int height, bool right) noexcept {
   try {
     if (!buffer || height < 720 || height > 4320) return 0;
     Capture dc;
     Frame frame{};
     int method = 0;
     if (width <= 0 || width > height * 3) return 0;
-    const int result = captureFrame(game, dc, frame, &method, width);
+    const int result = captureFrame(game, dc, frame, &method, width, right);
     if (result != 1) return result;
     if (frame.width != width || frame.height != height) return 0;
     std::copy_n(frame.pixels, width * height, buffer);
@@ -402,6 +404,16 @@ extern "C" __declspec(dllexport) int ExileStash(HWND game, RGBQUAD* buffer,
   } catch (...) { return -1; }
 }
 
+
+extern "C" __declspec(dllexport) int ExileStash(HWND game, RGBQUAD* buffer,
+                                               int width, int height) noexcept {
+  return CaptureGrid(game, buffer, width, height, false);
+}
+
+extern "C" __declspec(dllexport) int ExileInventory(HWND game, RGBQUAD* buffer,
+                                                   int width, int height) noexcept {
+  return CaptureGrid(game, buffer, width, height, true);
+}
 
 // Called only for a verified PoE 2 foreground window. Coordinates are physical
 // client pixels. Re-check focus before reading and after the OCR work.

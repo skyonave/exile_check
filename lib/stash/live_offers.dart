@@ -66,8 +66,8 @@ typedef OfferPrices = ({
   String minimumCurrency,
 });
 
-// One foreground poll for both icon grids. OCR and the manual review's
-// viewport, corrections and saved snapshots have separate lifetimes.
+// One poll per side of the game. The player's backpack can remain open
+// while the left-hand vendor or Ritual grid is rerolled or closed.
 class LiveOffers {
   LiveOffers({
     required this.scan,
@@ -121,6 +121,7 @@ class LiveOffers {
   }) async {
     final page = _shown, priced = _priced, crop = _crop;
     if (page == null ||
+        !page.tab.offers ||
         priced == null ||
         id != _reportId ||
         _league != league() ||
@@ -188,6 +189,13 @@ class LiveOffers {
 
   bool enabled(StashTab tab) => _enabled.contains(tab);
 
+  void configureInventory(bool enabled, String currency) => _configure(
+    {if (enabled) StashTab.inventory},
+    currency,
+    0,
+    currency,
+  );
+
   void configure({
     required bool ritual,
     required bool vendor,
@@ -195,24 +203,32 @@ class LiveOffers {
     num? minimum,
     String? minimumCurrency,
   }) {
-    final threshold = minimum ?? _minimum;
-    final unit = minimumCurrency ?? _minimumCurrency;
-    if (enabled(StashTab.favours) == ritual &&
-        enabled(StashTab.vendor) == vendor &&
+    _configure(
+      {if (ritual) StashTab.favours, if (vendor) StashTab.vendor},
+      currency,
+      minimum ?? _minimum,
+      minimumCurrency ?? _minimumCurrency,
+    );
+  }
+
+  void _configure(
+    Set<StashTab> tabs,
+    String currency,
+    num threshold,
+    String unit,
+  ) {
+    final unchanged =
+        _enabled.length == tabs.length &&
+        _enabled.containsAll(tabs) &&
         _minimum == threshold &&
-        _minimumCurrency == unit &&
-        _currency == currency) {
-      return;
-    }
+        _minimumCurrency == unit;
+    if (unchanged && _currency == currency) return;
     final previous = _shown;
     final priced = _priced;
     if (previous != null &&
         priced != null &&
         _league == league() &&
-        enabled(StashTab.favours) == ritual &&
-        enabled(StashTab.vendor) == vendor &&
-        _minimum == threshold &&
-        _minimumCurrency == unit) {
+        unchanged) {
       // Changing the unit doesn't change the grid, thresholds or quote age.
       _currency = currency;
       unawaited(
@@ -231,7 +247,7 @@ class LiveOffers {
       );
       return;
     }
-    _enabled = {if (ritual) StashTab.favours, if (vendor) StashTab.vendor};
+    _enabled = tabs;
     _currency = currency;
     _minimum = threshold;
     _minimumCurrency = unit;
@@ -298,6 +314,7 @@ class LiveOffers {
       // A new revision still invalidates outstanding prices from a reroll.
       _reset(
         keepOverlay:
+            result.signature.tab != StashTab.inventory &&
             _league == league() &&
             _page?.viewport == result.signature.viewport &&
             _page?.tab == result.signature.tab,
@@ -335,7 +352,10 @@ class LiveOffers {
                 }.contains(d['decision']),
               ) ??
               false);
-      if (result.counts.isEmpty && result.pending.isEmpty && !missedGrid) {
+      if (capture.tab != StashTab.inventory &&
+          result.counts.isEmpty &&
+          result.pending.isEmpty &&
+          !missedGrid) {
         _hide();
         return;
       }
@@ -385,6 +405,12 @@ class LiveOffers {
     try {
       if (fx == null &&
           ((_minimum > 0 && _currency != _minimumCurrency) ||
+              (tab == StashTab.inventory &&
+                  result.counts.keys.any(
+                    (id) =>
+                        id != _currency &&
+                        const {'divine', 'exalted', 'chaos'}.contains(id),
+                  )) ||
               quotes.values.any((q) => q.currency != _currency))) {
         try {
           fx = await rates();
