@@ -25,6 +25,7 @@ class SettingsPanel extends StatelessWidget {
     required this.onDrag,
     required this.onChat,
     required this.onStash,
+    this.onAtlas,
     required this.onBind,
     required this.menuKey,
     required this.itemKey,
@@ -49,6 +50,7 @@ class SettingsPanel extends StatelessWidget {
   final void Function(num, String) onMinimum;
   final UpdateController updates;
   final VoidCallback onClose, onDrag, onChat, onStash;
+  final VoidCallback? onAtlas;
   final ValueChanged<ShortcutTarget> onBind;
   final void Function(bool, String) onConfigure;
   final String menuKey, itemKey, scanKey, league;
@@ -298,18 +300,37 @@ class SettingsPanel extends StatelessWidget {
                     onPanStart: (_) => onDrag(),
                     child: const Padding(
                       padding: EdgeInsets.only(left: 14, top: 8, bottom: 8),
-                      child: Text(
-                        'EXILE CHECK',
-                        style: TextStyle(
-                          color: _gold,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                          letterSpacing: 1.4,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'EXILE CHECK',
+                          style: TextStyle(
+                            color: _gold,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            letterSpacing: 1.4,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
+                if (onAtlas != null)
+                  DeskButton(
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.map_outlined, color: _gold, size: 17),
+                        const SizedBox(width: 5),
+                        Text(
+                          t('Атлас', 'Atlas'),
+                          style: const TextStyle(color: _gold),
+                        ),
+                      ],
+                    ),
+                    onAtlas,
+                  ),
                 const Text(
                   'v$appVersion',
                   style: TextStyle(color: _muted, fontSize: 13),

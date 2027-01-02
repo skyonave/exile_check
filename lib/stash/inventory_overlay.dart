@@ -19,6 +19,15 @@ import 'quad.dart';
   return (total: total, priced: priced);
 }
 
+String inventoryCountLabel(OfferPrices page, int priced, bool en) {
+  final missing = page.pending + page.rows.length - priced;
+  return [
+    en ? 'Priced $priced' : 'Оценено $priced',
+    if (missing > 0) en ? 'Unpriced $missing' : 'Без цены $missing',
+    if (page.stale) en ? 'cached' : 'кэш',
+  ].join(' · ');
+}
+
 // One click-through line between the game's gold counter and mana globe.
 class InventoryOverlay {
   static const _channel = MethodChannel('exile_check/inventory');
@@ -70,7 +79,7 @@ class InventoryOverlay {
       gold,
     );
     final countText = text(
-      '${en ? "Priced" : "Оценено"} ${summary.priced}${page.stale ? (en ? " · cached" : " · кэш") : ""}',
+      inventoryCountLabel(page, summary.priced, en),
       14,
       const Color(0xffc7c1af),
     );

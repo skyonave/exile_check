@@ -135,9 +135,33 @@ void main() {
         r.statusCode = 429;
         r.headers.set('Retry-After', '600');
       };
-      await expectLater(http.send(search), pause(600, preventive: false));
+      await expectLater(
+        http.send(search),
+        throwsA(
+          isA<MarketPause>()
+              .having(
+                (p) => p.until,
+                'deadline',
+                now.add(const Duration(seconds: 600)),
+              )
+              .having((p) => p.status, 'HTTP status', 429)
+              .having((p) => p.blocked, 'local', false),
+        ),
+      );
       now = now.add(const Duration(seconds: 60));
-      await expectLater(http.send(search), pause(540, preventive: false));
+      await expectLater(
+        http.send(search),
+        throwsA(
+          isA<MarketPause>()
+              .having(
+                (p) => p.until,
+                'deadline',
+                now.add(const Duration(seconds: 540)),
+              )
+              .having((p) => p.status, 'prior HTTP status', 429)
+              .having((p) => p.blocked, 'local', true),
+        ),
+      );
       expect(hits, 1);
       now = now.add(const Duration(seconds: 540));
       reply = (r) {};

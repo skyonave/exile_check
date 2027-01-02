@@ -556,6 +556,40 @@ void main() {
     },
   );
 
+  testWidgets('a 429 keeps the query visible until manual retry', (
+    tester,
+  ) async {
+    await show(tester, 'body');
+    await tester.tap(find.text('+53 к максимуму здоровья'));
+    await tester.pumpAndSettle();
+    final pending = market.pending = Completer<Results>();
+    final submit = find.byKey(const ValueKey('submit'));
+    await tester.tap(submit);
+    await tester.pump();
+    const body = {
+      'query': {'type': 'Example'},
+    };
+    pending.completeError(
+      TradePause(
+        MarketPause(
+          'Trade',
+          DateTime.now().add(const Duration(seconds: 15)),
+          status: 429,
+        ),
+        body,
+        'search',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<DeskButton>(submit).action, isNull);
+    expect(find.byType(TradeCountdown), findsOneWidget);
+    final report = tester.widget<ReportBar>(find.byType(ReportBar)).report();
+    expect(report.error, 'trade_429');
+    expect(report.tradeRequest, body);
+    expect(report.description, contains('phase=search'));
+    await tester.pump(const Duration(seconds: 16));
+    expect(tester.widget<DeskButton>(submit).action, isNotNull);
+  });
   testWidgets(
     '400 report shows the checked item and failed POST until filters change',
     (tester) async {

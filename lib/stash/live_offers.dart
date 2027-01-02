@@ -243,6 +243,7 @@ class LiveOffers {
           priced.fx,
           ++_revision,
           reprice: true,
+          pending: previous.pending,
         ),
       );
       return;
@@ -380,6 +381,9 @@ class LiveOffers {
         quotes,
         null,
         run,
+        pending: capture.inventoryPositions == null
+            ? result.pending.length
+            : capture.inventoryPositions! - result.stackSizes.length,
       );
     } catch (error, stack) {
       if (!current()) return;
@@ -399,6 +403,7 @@ class LiveOffers {
     Map<String, Quote> quotes,
     DivineRates? fx,
     int run, {
+    required int pending,
     bool reprice = false,
   }) async {
     bool current() => _revision == run && _league == league();
@@ -445,7 +450,7 @@ class LiveOffers {
         minimum: _minimum,
         minimumCurrency: _minimumCurrency,
         stale: quotes.values.any((q) => q.stale) || fx?.stale == true,
-        pending: result.pending.length,
+        pending: pending,
       );
       final next = (read: result, quotes: quotes, fx: fx);
       final old = _shown;

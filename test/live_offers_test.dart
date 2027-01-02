@@ -63,6 +63,7 @@ void main() {
       catalog: () async => assets,
       read: (capture, assets) async {
         reads++;
+        if (capture.tab == StashTab.inventory) capture.inventoryPositions = 7;
         return (
           counts: {'vaal': roll},
           pending: <Unresolved>[],
@@ -89,6 +90,26 @@ void main() {
     );
   });
 
+  test('inventory counts repeated divine stacks by position', () {
+    final rows = priceOffers(
+      (
+        counts: {'divine': 27},
+        stackSizes: {11: 10, 23: 10, 35: 7},
+        positions: {
+          'divine': [
+            for (final slot in [11, 23, 35]) (slot: slot, width: 1, height: 1),
+          ],
+        },
+        pending: <Unresolved>[],
+      ),
+      {},
+      null,
+      'divine',
+      0,
+    );
+    expect(inventorySummary(rows), (total: 27, priced: 3));
+  });
+
   testWidgets(
     'inventory totals stacks, skips unpriced items and clears on disable',
     (tester) async {
@@ -101,6 +122,10 @@ void main() {
       expect(page.tab, StashTab.inventory);
       expect(page.minimum, 0);
       expect(inventorySummary(page.rows), (total: 6, priced: 1));
+      expect(inventoryCountLabel(page, 1, false), 'Оценено 1 · Без цены 6');
+      live.configureInventory(true, 'divine');
+      await tester.pump();
+      expect(pages.last.pending, 6);
       roll++;
       waiting = Completer();
       await tester.pump(poll);
@@ -108,6 +133,7 @@ void main() {
       waiting!.complete({});
       await tester.pump();
       expect(inventorySummary(pages.last.rows), (total: null, priced: 0));
+      expect(inventoryCountLabel(pages.last, 0, true), 'Priced 0 · Unpriced 7');
       live.configureInventory(false, 'exalted');
       expect(visible, isFalse);
       final stopped = scans;

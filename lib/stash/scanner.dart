@@ -46,6 +46,8 @@ class StashCapture {
   final TransferableTypedData _pixels;
 
   ReportCrop? reportCrop;
+  // Includes ignored bases and unknown icons, one decision per scanned position.
+  int? inventoryPositions;
   Future<StashScan> read({
     QuadIndex? index,
     Map<String, Uint8List>? icons,
@@ -79,11 +81,12 @@ class StashCapture {
               special?.dy ?? 0,
             );
       crop?.decisions.addAll(decisions);
-      return (read: result, crop: crop);
+      return (read: result, crop: crop, positions: decisions.length);
     });
     reportCrop = result.crop;
     final read = result.read;
     if (read == null) throw StashError.tab;
+    if (tab == StashTab.inventory) inventoryPositions = result.positions;
     return (tab: tab, read: read);
   }
 }
@@ -149,6 +152,7 @@ class StashScanner {
             focus ? 3 : h,
             centerSquare: focus,
             base: base,
+            tablet: base && item.en.endsWith(' tablet'),
             unique: unique,
             markedOnly: unique && bases.contains(item.asset),
             fragment: fragment,
@@ -278,6 +282,7 @@ T _withFrame<T>(
   int window,
   T Function(StashFrame, StashViewport) read, {
   bool inventory = false,
+  bool fullWidth = false,
 }) => using((arena) {
   final rect = arena<win.RECT>();
   if (!win.GetClientRect(
@@ -287,13 +292,18 @@ T _withFrame<T>(
     throw StashError.frame;
   }
   final height = rect.ref.bottom;
-  final width = math.min(
-    rect.ref.right,
-    inventory
-        ? (height * .625).ceil()
-        : math.max(height * 82 ~/ 100, rect.ref.right ~/ 2),
-  );
-  if (height < 720 || height > 4320 || width < height * .62) {
+  final width = fullWidth
+      ? rect.ref.right
+      : math.min(
+          rect.ref.right,
+          inventory
+              ? (height * .625).ceil()
+              : math.max(height * 82 ~/ 100, rect.ref.right ~/ 2),
+        );
+  if (height < 720 ||
+      height > 4320 ||
+      width < height * .62 ||
+      width > height * 3) {
     throw StashError.frame;
   }
   final capture = DynamicLibrary.executable()
@@ -321,6 +331,15 @@ typedef OfferSignature = ({
   StashTab tab,
   Uint8List samples,
 });
+// Run in a worker. Only the result of the map-specific crop leaves the
+// capture callback. The native reader also checks focus on either side.
+T? readGameMap<T>(T? Function(StashFrame, StashViewport) inspect) {
+  final game = win.GetForegroundWindow();
+  if (game.address == 0 || !isGameWindow(game)) return null;
+  final result = _withFrame(game.address, inspect, fullWidth: true);
+  return win.GetForegroundWindow().address == game.address ? result : null;
+}
+
 typedef OfferProbe = ({OfferSignature signature, StashCapture? capture});
 
 OfferProbe? probeOffers(

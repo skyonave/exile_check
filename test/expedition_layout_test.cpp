@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstdio>
 
-bool ReadExpeditionDxgi(HWND, POINT, int, int, void*) { return false; }
+bool ReadExpeditionDxgi(HWND, POINT, int, int, void*, int) { return false; }
 
 namespace {
 void check(int h, int rowCount, bool letters, int borders, bool expected) {

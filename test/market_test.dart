@@ -927,6 +927,40 @@ $line''').item;
       expect(result.request!['query']['type'], 'Ultimate Life Flask');
     },
   );
+  for (final phase in ['search', 'fetch', 'blocked']) {
+    test('429 retains countdown and only a sent query at $phase', () async {
+      Json? sent;
+      final until = DateTime.now().add(const Duration(minutes: 2));
+      final trade = Trade(
+        cache((url, {body, etag}) async {
+          if (body != null && phase != 'blocked') sent = body;
+          if (body != null && phase == 'fetch') {
+            return const Reply({
+              'id': 'abc',
+              'total': 1,
+              'result': ['a'],
+            });
+          }
+          throw MarketPause(
+            'Trade',
+            until,
+            status: 429,
+            blocked: phase == 'blocked',
+          );
+        }),
+      );
+      try {
+        await trade.search(fixture('body'), 'Standard', [], exactBase: true);
+        fail('Expected rate limit');
+      } on TradePause catch (e) {
+        expect(e.until, until);
+        expect(e.status, 429);
+        expect(e.phase, phase == 'fetch' ? 'fetch' : 'search');
+        expect(e.request, sent);
+        expect(e.request == null, phase == 'blocked');
+      }
+    });
+  }
   test('400 retains the actual rejected Trade body and phase', () async {
     Json? sent;
     final trade = Trade(

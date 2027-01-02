@@ -146,6 +146,8 @@ class QuadIndex {
   final _fragments = <String>{};
   final _art = <String, Uint8List>{};
   final _emblems = <String, Uint8List>{};
+  final _tabletRims = <Uint8List>[];
+  final _runeSymbols = <String, Uint8List>{};
   final _stacks = <_Template>[];
 
   void addOfferSignature(String id, Uint8List pixels, int width, int height) {
@@ -161,6 +163,7 @@ class QuadIndex {
     int width,
     int height, {
     bool base = false,
+    bool tablet = false,
     bool unique = false,
     bool markedOnly = false,
     bool single = false,
@@ -194,6 +197,7 @@ class QuadIndex {
     }
 
     if (keyEmblem) _emblems[id] = _keyDetail(pixel);
+    if (id.startsWith('ancient-rune-of-')) _runeSymbols[id] = _symbol(pixel);
     for (final mask in [false, if (!base && !unique && !single) true]) {
       final icon = (
         id: id,
@@ -202,8 +206,67 @@ class QuadIndex {
         pixels: _sample(pixel, mask),
       );
       if (!mask && !base && !unique) _art[id] = icon.pixels;
+      if (tablet && !mask) _tabletRims.add(_rim(icon.pixels));
       if (unique) (_offerIcons[size] ??= []).add(icon);
       if (!markedOnly) (_groups[(size, mask)] ??= []).add(icon);
+    }
+  }
+
+  // Normalized RGB of the brighter parts of a 14x14 icon. Ignore the
+  // dark slot backing and the white number in the top left corner.
+  static (double, double, double)? _tint(Uint8List pixels) {
+    var r = 0, g = 0, b = 0;
+    for (var i = 0; i < pixels.length; i += 3) {
+      if (i < 42 * 5 && i % 42 < 3 * 6) continue;
+      if (pixels[i] < 45 && pixels[i + 1] < 45 && pixels[i + 2] < 45) continue;
+      r += pixels[i];
+      g += pixels[i + 1];
+      b += pixels[i + 2];
+    }
+    final sum = r + g + b;
+    return sum == 0 ? null : (r / sum, g / sum, b / sum);
+  }
+
+  // Keep the fine strokes of the symbol at 32px, excluding the label.
+  static Uint8List _symbol(int Function(int, int, int) pixel) =>
+      Uint8List.fromList([
+        for (var y = 6; y < 26; y++)
+          for (var x = 5; x < 27; x++)
+            if (y >= 16 || x >= 15)
+              for (var c = 0; c < 3; c++) pixel(x, y, c),
+      ]);
+
+  void _resolveRune(_Board board, int col, int row, List<_Template> choices) {
+    final scores = {for (final id in _runeSymbols.keys) id: 0.0};
+    // Account for subpixel alignment of Quad cells at fractional UI scales.
+    for (final dx in [-.5, 0.0, .5]) {
+      for (final dy in [-.5, 0.0, .5]) {
+        final pixels = _symbol(
+          (x, y, c) => board.frame.channel(
+            (QuadLayout.left(col) + board.layout.dx + (x + .5) * 28 / 32) *
+                    board.s -
+                .5 +
+                dx,
+            (QuadLayout.top(row) + board.layout.dy + (y + .5) * 28 / 32) *
+                    board.s -
+                .5 +
+                dy,
+            c,
+          ),
+        );
+        scores.updateAll(
+          (id, prev) =>
+              math.max(prev, _contrastScore(pixels, _runeSymbols[id]!)),
+        );
+      }
+    }
+    final ranked = scores.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final best = ranked.first;
+    if (best.value >= .90 &&
+        best.value - ranked[1].value >= .045 &&
+        choices.any((c) => c.id == best.key)) {
+      choices.removeWhere((c) => c.id != best.key);
     }
   }
 
@@ -212,6 +275,10 @@ class QuadIndex {
   void _resolveVariants(_Board board, int x, int y, List<_Template> choices) {
     final ids = choices.map((c) => c.id).toSet();
     if (ids.length < 2 || ids.any((id) => !_art.containsKey(id))) return;
+    if (board.side == 24 && ids.every(_runeSymbols.containsKey)) {
+      _resolveRune(board, x, y, choices);
+      return;
+    }
     // On reliquary keys the only difference can be a tiny Roman numeral.
     if (ids.every(_emblems.containsKey)) {
       final image = board.emblem(x, y);
@@ -234,6 +301,38 @@ class QuadIndex {
     final sorted = ids.toList()
       ..sort((a, b) => scores[b]!.compareTo(scores[a]!));
     final winner = sorted.first;
+    if (board.layout.tab == StashTab.inventory &&
+        (ids.every((id) => id.contains('essence-of-')) ||
+            ids.every(const {'scrap', 'vaal-armourers-infuser'}.contains))) {
+      // Check colour outside the count before trusting a small shape advantage.
+      final tint = _tint(image);
+      if (tint == null) return;
+      var best = double.infinity, second = double.infinity;
+      String? match;
+      for (final id in ids) {
+        final other = _tint(_art[id]!);
+        if (other == null) return;
+        final error =
+            (tint.$1 - other.$1).abs() +
+            (tint.$2 - other.$2).abs() +
+            (tint.$3 - other.$3).abs();
+        if (error < best) {
+          second = best;
+          best = error;
+          match = id;
+        } else {
+          second = math.min(second, error);
+        }
+      }
+      if (match != null &&
+          best <= .035 &&
+          second - best >= .015 &&
+          scores[match]! >= .73 &&
+          scores[match]! >= scores[winner]! - .04) {
+        choices.removeWhere((c) => c.id != match);
+        return;
+      }
+    }
     if (scores[winner]! < .87) return;
     final a = _art[winner]!;
     for (final id in sorted.skip(1)) {
@@ -296,7 +395,7 @@ class QuadIndex {
     return match;
   }
 
-  // On tiny Quad icons a bright label can hide most of the artwork.
+  // On small icons a bright label can hide most of the artwork.
   // Only resolve a tie if contrast across both masks confirms the leader.
   void _confirmStack(_Board board, int col, int row, List<_Template> choices) {
     final leader = choices.first.id;
@@ -329,6 +428,27 @@ class QuadIndex {
           for (var c = 0; c < 3; c++) pixels[(y * 14 + x) * 3 + c],
   ]);
 
+  // Large white charges cover the centre of ordinary tablets in Quad.
+  static Uint8List _rim(Uint8List p) => Uint8List.fromList([
+    for (var i = 0; i < p.length; i++)
+      if (i ~/ 42 < 3 || i ~/ 42 >= 11 || i % 42 < 6 || i % 42 >= 36) p[i],
+  ]);
+
+  bool _chargedTablet(_Board board, int x, int y) {
+    if (_tabletRims.isEmpty) return false;
+    final p = board.sample(x, y, (1, 1), false);
+    var white = 0;
+    for (var row = 4; row < 10; row++) {
+      for (var col = 3; col < 11; col++) {
+        final k = (row * 14 + col) * 3;
+        if (p[k] > 155 && p[k + 1] > 155 && p[k + 2] > 155) white++;
+      }
+    }
+    if (white < 5) return false;
+    final rim = _rim(p);
+    return _tabletRims.any((t) => similarity(rim, t) >= .91);
+  }
+
   _Match? _match(_Board board, int col, int row) {
     var best = 0.0;
     _Size size = (1, 1);
@@ -348,6 +468,29 @@ class QuadIndex {
         if (score >= .86) {
           scored[item] = score;
           best = math.max(best, score);
+        }
+      }
+      if (board.layout.tab == StashTab.inventory && scored.isEmpty) {
+        // A wide digit can cover a thin tool. Validate the remaining
+        // silhouette independently, including the margin to the runner-up.
+        _Template? winner;
+        var lead = 0.0, second = 0.0;
+        for (final item in _stacks) {
+          final score = stackSimilarity(pixels, item.pixels, null);
+          if (score > lead) {
+            second = lead;
+            lead = score;
+            winner = item;
+          } else {
+            second = math.max(second, score);
+          }
+        }
+        if (winner != null &&
+            lead >= .92 &&
+            lead - second >= .07 &&
+            stackSimilarity(pixels, winner.pixels, count) >= .78) {
+          best = lead;
+          scored[winner] = lead;
         }
       }
     }
@@ -387,7 +530,7 @@ class QuadIndex {
           final visible = similarity(tiered, _outsideTier(item.pixels));
           if (visible >= .88 && visible > score) score = visible;
         }
-        // A four-digit stack spans the whole upper half of a Quad cell.
+        // A three- or four-digit stack spans the upper half of a Quad cell.
         // Require independent confirmation from the digits before using
         // the lower half alone, never infer a stack from colour alone.
         if (board.side == 24 &&
@@ -424,7 +567,10 @@ class QuadIndex {
         choices.every((c) => !c.unique && !c.base)) {
       _resolveVariants(board, col, row, choices);
     }
-    if (board.side == 24 &&
+    if ((board.side == 24 ||
+            (board.layout.tab == StashTab.inventory &&
+                best >= .90 &&
+                _tiers.containsKey(choices.first.id))) &&
         size == (1, 1) &&
         choices.length > 1 &&
         choices.every(
@@ -550,6 +696,13 @@ class QuadIndex {
             };
       if (trace != null) decisions!.add(trace);
       if (match == null) continue;
+      if (layout.tab == StashTab.quad &&
+          match.size == (1, 1) &&
+          match.score < .84 &&
+          _chargedTablet(board, x, y)) {
+        trace?['decision'] = 'tablet';
+        continue;
+      }
       if (marked != null && match.score < .82) {
         trace?['decision'] = 'uncertain_mark';
         board.consume(x, y, marked.size);
@@ -611,7 +764,7 @@ class QuadIndex {
       }
       final family = _tiers[first.id];
       final tier = family == null ? 1 : board.tier(x, y);
-      final quantity =
+      final detected =
           first.unique ||
               _single.contains(first.id) ||
               (_fragments.contains(first.id) &&
@@ -626,10 +779,37 @@ class QuadIndex {
                     ? board.quantity(x, y, tier, gain: 2) ??
                           board.quantity(x, y, tier, gain: 4)
                     : null);
+      // The bright swirl on a rune can look like a second digit. Require
+      // changed pixels relative to the original art for a two-digit stack.
+      final quantity =
+          layout.tab == StashTab.quad &&
+              first.id.contains('-rune-of-') &&
+              detected != null &&
+              detected >= 10 &&
+              detected < 20 &&
+              match.score >= .95 &&
+              _art.containsKey(first.id) &&
+              board.noStackLabel(x, y, match.size, _art[first.id]!)
+          ? 1
+          : detected;
       final choices = {
         for (final m in match.choices)
           if (!m.base) m.id,
       }.toList();
+      if (layout.tab == StashTab.inventory &&
+          choices.length > 1 &&
+          first.id.startsWith('uncut-') &&
+          first.id.contains('-gem-') &&
+          match.score >= .84) {
+        final prefix = first.id.substring(0, first.id.lastIndexOf('-') + 1);
+        if (choices.every((id) => id.startsWith(prefix))) {
+          final level = board.uncutLevel(x, y);
+          final selected = '$prefix$level';
+          if (level != null && choices.contains(selected)) {
+            choices.retainWhere((id) => id == selected);
+          }
+        }
+      }
       // Tier bars distinguish higher currency tiers from fragments with
       // similar colours. A single icon is shared by the entire family.
       if (family != null && (choices.length == 1 || tier > 1)) {
@@ -867,13 +1047,56 @@ class QuadLayout {
       if (y == null) continue;
       final x = axis(shop, true, tab);
       if (x != null) {
-        // Only four horizontal separators, often covered by artwork. Use
-        // the right-anchored origin once both axes confirm the backpack.
-        if (tab == StashTab.inventory) return panel;
+        if (tab == StashTab.inventory) {
+          return panel._alignInventory(frame, y);
+        }
         return QuadLayout(dx + x, dy + y, tab: tab);
       }
     }
     return null;
+  }
+
+  // The strongest inner divider changes with the number of empty slots.
+  // Use the continuous bronze trim below the grid when visible. Its centre
+  // lies about four reference pixels below the end of the last cell.
+  QuadLayout _alignInventory(StashFrame frame, int divider) {
+    final s = scale(frame.height);
+    final bottom = 135 + dy + 5 * 56;
+    int red(int x, int y) => frame.bgra[(y * frame.width + x) * 4 + 2];
+    var lines = 0, sum = 0.0;
+    for (var y = (bottom * s).floor(); y <= ((bottom + 7) * s).ceil(); y++) {
+      var hits = 0;
+      for (var x = 28; x < 684; x += 8) {
+        final r = red(((dx + x) * s).floor(), y);
+        if (r >= 49 && r <= 105) hits++;
+      }
+      if (hits < 55) continue;
+      lines++;
+      sum += y + .5;
+    }
+    final shift = lines == 0
+        ? math.min(0, divider + 2)
+        : (sum / lines / s - bottom - 3.8).round().clamp(-2, 0);
+    // At low resolution one physical pixel can cover two sample columns.
+    // Move inside the left rim only when it overlaps the first column.
+    var left = dx;
+    if (frame.height < 1000) {
+      bool rim(int x) {
+        var hits = 0;
+        for (var y = 10; y < 270; y += 4) {
+          final r = red(x, ((135 + dy + y) * s).floor());
+          if (r >= 28 && r <= 110) hits++;
+        }
+        return hits >= 40;
+      }
+
+      final start = ((18 + dx) * s).floor();
+      final end = ((690 + dx) * s).floor();
+      if (rim(start) && !rim(start - 1)) {
+        left += rim(end + 2) ? (1 / s).ceil() : 1;
+      }
+    }
+    return QuadLayout(left, dy + shift, tab: tab);
   }
 }
 
@@ -1092,7 +1315,33 @@ class _Board {
         }
       }
     }
+    // At full size antialiasing can leave only a few solid red pixels.
+    // Require a substantial bronze rim and a dark background as well.
+    if (layout.tab == StashTab.inventory &&
+        bronze >= 30 &&
+        dark >= 10 &&
+        strokes >= 8) {
+      return true;
+    }
     return strokes >= 16 && dark >= 5;
+  }
+
+  int? uncutLevel(int col, int row) {
+    final patch = Uint8List(56 * 20);
+    for (var y = 0; y < 20; y++) {
+      for (var x = 0; x < 56; x++) {
+        final sx = (18 + layout.dx + col * 56 + x + .5) * s - .5;
+        final sy = (135 + layout.dy + row * 56 + 33 + y + .5) * s - .5;
+        final r = frame.channel(sx, sy, 0),
+            g = frame.channel(sx, sy, 1),
+            b = frame.channel(sx, sy, 2);
+        final light = math.min(r, math.min(g, b));
+        if (math.max(r, math.max(g, b)) - light < 55) {
+          patch[y * 56 + x] = ((light - 70) * 2).clamp(0, 255);
+        }
+      }
+    }
+    return gemLevel(patch);
   }
 
   int tier(int col, int row) {
@@ -1142,24 +1391,52 @@ class _Board {
     bool wideStack = false,
   }) {
     if (side == 12) {
-      final patch = frame.patch(
-        18 + layout.dx + col * 56 + 28,
-        135 + layout.dy + row * 56 + 28,
-        step: layout.tab == StashTab.inventory ? 1.01 : 1,
-        factor: s,
-        gain: gain,
-      );
-      if ((layout.tab == StashTab.regular ||
-              layout.tab == StashTab.inventory) &&
-          frame.height < 1000) {
-        // Check the outline before accepting a bright facet as another digit.
-        return stackSize(patch, lowResolution: true, fragments: true) ??
-            stackSize(patch);
+      final inventory = layout.tab == StashTab.inventory;
+      int? read(double step) {
+        final patch = frame.patch(
+          18 + layout.dx + col * 56 + 28,
+          135 + layout.dy + row * 56 + 28,
+          step: step,
+          factor: s,
+          gain: gain,
+        );
+        if ((layout.tab == StashTab.regular || inventory) &&
+            frame.height < 1000) {
+          // Check the outline before accepting a bright facet as another digit.
+          return stackSize(
+                patch,
+                lowResolution: true,
+                fragments: true,
+                wideStart: inventory,
+              ) ??
+              stackSize(patch, wideStart: inventory);
+        }
+        return stackSize(
+          patch,
+          lowResolution: frame.height < 1000,
+          wideStart: inventory,
+        );
       }
-      return stackSize(patch, lowResolution: frame.height < 1000);
+
+      final count = read(inventory ? 1.01 : 1);
+      if (inventory && count == null && frame.height < 1000) {
+        final retry = read(.98);
+        return retry != null && retry == read(.97) ? retry : null;
+      }
+      // The left stroke of a 6 can match the narrow 1 template at a
+      // fractional scale. Require both adjacent samples to see the loop.
+      if (inventory && count == 1 && read(.99) == 6 && read(.98) == 6) {
+        return 6;
+      }
+      return count;
     }
     final votes = <int, int>{};
-    for (final (dx, step) in [(7, .75), (6, .75), (6, .8)]) {
+    for (final (dx, step) in [
+      (7, .75),
+      (6, .75),
+      (6, .8),
+      if (wideStack) ...[(6, .78), (7, .72), (8, .75)],
+    ]) {
       final patch = frame.patch(
         QuadLayout.left(col) + layout.dx + dx + 22 * step,
         QuadLayout.top(row) + layout.dy + 5.5 + 22 * step,
@@ -1167,11 +1444,25 @@ class _Board {
         factor: s,
       );
       final n = stackSize(patch, quad: true, tier: tier, wideStack: wideStack);
-      if (n != null && (!wideStack || n >= 1000)) {
+      if (n != null && (!wideStack || (n >= 100 && n <= 1000))) {
         votes[n] = (votes[n] ?? 0) + 1;
       }
     }
     if (frame.height < 950 && (votes.length > 1 || tier > 1)) return null;
+    if (wideStack) return wideStackConsensus(votes);
     return votes.entries.where((e) => e.value >= 2).firstOrNull?.key;
   }
+}
+
+// Wide readings can lose the last zero. Never accept 100 from a split
+// vote with 1000, or a stack with two independently supported counts.
+int? wideStackConsensus(Map<int, int> votes) {
+  if (votes.containsKey(1000)) {
+    if (votes.keys.any((n) => n != 100 && n != 1000 && votes[n]! >= 2)) {
+      return null;
+    }
+    return votes[1000]! >= 2 ? 1000 : null;
+  }
+  final supported = votes.entries.where((e) => e.value >= 2).singleOrNull;
+  return supported != null && supported.value >= 3 ? supported.key : null;
 }

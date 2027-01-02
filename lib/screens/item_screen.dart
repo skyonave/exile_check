@@ -115,6 +115,8 @@ class ItemScreenState extends State<ItemScreen> {
   }
 
   Timer? _hover;
+  Timer? _retryTimer;
+  MarketPause? _cooldown;
   bool _exactBase = false;
   bool get _baseItem =>
       widget.check?.item.isWombgift == true ||
@@ -128,6 +130,7 @@ class ItemScreenState extends State<ItemScreen> {
       !widget.check!.ninjaOnly &&
       !_choosing &&
       !_busy &&
+      _cooldown == null &&
       !widget.recording &&
       (_unique ||
           widget.check!.item.isGem ||
@@ -139,6 +142,7 @@ class ItemScreenState extends State<ItemScreen> {
   @override
   void dispose() {
     _hover?.cancel();
+    _retryTimer?.cancel();
     super.dispose();
   }
 
@@ -426,6 +430,13 @@ class ItemScreenState extends State<ItemScreen> {
       }
     } catch (error) {
       if (mounted && revision == _revision) {
+        if (error is MarketPause && error.status == 429) {
+          _cooldown = error;
+          _retryTimer?.cancel();
+          _retryTimer = Timer(error.until.difference(DateTime.now()), () {
+            if (mounted) setState(() => _cooldown = null);
+          });
+        }
         setState(
           () => _error = error is MarketError
               ? error
@@ -485,11 +496,14 @@ class ItemScreenState extends State<ItemScreen> {
     final trade = _busy || _error != null || _results != null;
     final error = _pageError ?? _error;
     final failure = error is TradeFailure ? error : null;
+    final pause = error is TradePause ? error : null;
     final stats = _results?.statIds.where(_tradeStat.hasMatch).take(24);
     final code = switch (error) {
       null => null,
       UnknownStat() => 'unknown_stat',
       AmbiguousPassive() => 'ambiguous_passive',
+      MarketPause(preventive: true) => 'trade_preventive',
+      MarketPause(status: null) => 'trade_pause',
       MarketError(status: final status?) => 'trade_$status',
       _ => 'trade_failed',
     };
@@ -512,6 +526,11 @@ class ItemScreenState extends State<ItemScreen> {
         ],
         if (_busy) 'searching',
         if (failure != null) 'phase=${failure.phase}',
+        if (pause != null) 'phase=${pause.phase}',
+        if (error is MarketPause) ...[
+          'blockedLocally=${error.blocked}',
+          'retryAfter=${error.until.difference(DateTime.now()).inSeconds.clamp(0, 86400)}',
+        ],
         if (_pageError != null) 'pagination=true',
         if (failure?.reason case final reason?) 'reason=$reason',
         if (_results case final results?) ...[
@@ -537,7 +556,7 @@ class ItemScreenState extends State<ItemScreen> {
         },
         _ => null,
       },
-      tradeRequest: failure?.request ?? _results?.request,
+      tradeRequest: failure?.request ?? pause?.request ?? _results?.request,
     );
   }
 
@@ -1080,7 +1099,7 @@ class ItemScreenState extends State<ItemScreen> {
     },
   );
   Widget _offers(DivineRates? rates) {
-    if (_error case MarketPause pause) {
+    if (_error ?? _cooldown case MarketPause pause) {
       return Center(child: TradeCountdown(pause));
     }
     if (_busy) {

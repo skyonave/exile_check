@@ -75,6 +75,30 @@ void main() {
     );
   });
 
+  test('book separates levelled flux from skills and unquantified piles', () {
+    final page = parsePage((
+      window: 1,
+      data:
+          '22 577 1151\n'
+          '140\t0 [ Чародейский расплав (Уровень 18) (2)\n'
+          '190\t0 Уровень умения 12: Пример\n'
+          '240\tумения 12: Пример\n'
+          '290\tГруда веризия',
+    ), reader);
+    expect(page.skippedGems, 2);
+    expect(page.verisiumPiles, 1);
+    final flux = page.lines.single.rewards.single;
+    expect(flux.asset.id, 'thaumaturgic-flux-18');
+    expect(flux.count, 2);
+    expect(
+      reader.read(['# Thaumaturgic Flux (Level 19) (1)']).single.asset.id,
+      'thaumaturgic-flux-19',
+    );
+    expect(reader.read(['Thaumaturgic Flux (Level 99) (1)']), isEmpty);
+    expect(reader.read(['Verisium Pile']), isEmpty);
+    expect(reader.read(['Verisium (23)']).single.count, 23);
+  });
+
   test('Russian runic combinations with counts after the name', () {
     final page = parsePage((
       window: 1,

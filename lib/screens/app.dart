@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
+import '../atlas/panel.dart';
+import '../atlas/session.dart';
 import '../expedition/expedition.dart';
 import '../expedition/price_overlay.dart';
 import '../expedition/scanner.dart';
@@ -126,6 +128,33 @@ class _AppState extends State<App> with WindowListener {
     visible: OfferOverlay.visible,
   );
   bool _stashOpen = false;
+  bool _atlasOpen = false;
+  AtlasSession? _atlas;
+
+  void _showAtlas(bool open) {
+    if (_busy || _binding || !_menu) return;
+    if (open) {
+      if (_recording) _record(_target);
+      _gameInput.stopMenu();
+      if (_atlas?.book.league != _market.league) {
+        _atlas?.dispose();
+        _atlas = AtlasSession(_settings, _market.league);
+        unawaited(_atlas!.load());
+      }
+    }
+    setState(() => _atlasOpen = open);
+    unawaited(_fit());
+  }
+
+  Future<void> _startAtlas() async {
+    final session = _atlas!;
+    if (session.busy) return;
+    await _closeMenu(dismiss: true);
+    if (mounted && !_menu && session == _atlas) {
+      session.start(_en, _shortcut(ShortcutTarget.menu));
+    }
+  }
+
   TradeAssets? _quadAssets;
   Future<TradeAssets>? _catalogLoad;
   Future<TradeAssets> _loadCatalog() async {
@@ -183,7 +212,8 @@ class _AppState extends State<App> with WindowListener {
   StashCapture? _openingCapture;
   bool _besideOffers = false;
   Future<void> _quickScan() async {
-    if (_busy ||
+    if (_atlasOpen ||
+        _busy ||
         _openingScan ||
         _binding ||
         _chatOpen ||
@@ -512,10 +542,13 @@ class _AppState extends State<App> with WindowListener {
       try {
         final keep = _result != null && await windowManager.isVisible();
         if (!mounted) return;
+        final atlas = _atlas?.running == true;
+        _atlas?.stop();
         _offers.pause(true);
         _inventory.pause(true);
         setState(() {
           _menu = true;
+          _atlasOpen = atlas && reveal;
           _along = keep;
           _recording = false;
           _tradeOpen = false;
@@ -528,7 +561,7 @@ class _AppState extends State<App> with WindowListener {
       }
     }
     if (reveal && mounted && _menu && _closingMenu == null) {
-      if (!_along && game != null) {
+      if (!_along && !_atlasOpen && game != null) {
         if (await _gameInput.showMenu(game, _menuKey)) return;
         if (!mounted) return;
         // Never steal focus back after a switch during asynchronous sizing.
@@ -545,6 +578,7 @@ class _AppState extends State<App> with WindowListener {
 
   bool get _dismissibleMenu =>
       _menu &&
+      !_atlasOpen &&
       !_stashOpen &&
       !_recording &&
       !_binding &&
@@ -572,7 +606,7 @@ class _AppState extends State<App> with WindowListener {
     await windowManager.setPreventClose(false);
     if (!mounted) return;
     setState(() {
-      _menu = _along = _recording = _stashOpen = false;
+      _menu = _along = _recording = _stashOpen = _atlasOpen = false;
       _target = ShortcutTarget.item;
       _autoHide.reset();
     });
@@ -749,6 +783,7 @@ class _AppState extends State<App> with WindowListener {
     PriceOverlay.onReport(null);
     _offers.dispose();
     _inventory.dispose();
+    _atlas?.dispose();
     _expedition.dispose();
     if (_menuBound) hotKeyManager.unregister(_menuKey);
     _chat.stop();
@@ -810,7 +845,8 @@ class _AppState extends State<App> with WindowListener {
   }
 
   Future<void> _check({required bool copy}) async {
-    if (_busy) return;
+    if (_busy || _atlasOpen) return;
+    _atlas?.stop();
     _busy = true;
     try {
       final refreshing =
@@ -894,7 +930,9 @@ class _AppState extends State<App> with WindowListener {
       if (_menu) {
         final width = math.min(
           work.width - 24,
-          _along
+          _atlasOpen
+              ? 1180.0
+              : _along
               ? 1120.0
               : _stashOpen
               ? 490.0
@@ -902,7 +940,11 @@ class _AppState extends State<App> with WindowListener {
         );
         final height = math.min(
           work.height - 30,
-          _along ? 800.0 : _panelHeight,
+          _atlasOpen
+              ? 780.0
+              : _along
+              ? 800.0
+              : _panelHeight,
         );
         await windowManager.setMinimumSize(const Size(420, 300));
         await windowManager.setBounds(
@@ -1034,6 +1076,16 @@ class _AppState extends State<App> with WindowListener {
   }
 
   Widget _workspace(BuildContext context) {
+    if (_menu && _atlasOpen) {
+      return AtlasPanel(
+        session: _atlas!,
+        onBack: () => _showAtlas(false),
+        onClose: _closeMenu,
+        onDrag: _drag,
+        onStart: _menuBound ? _startAtlas : null,
+        shortcut: _shortcut(ShortcutTarget.menu),
+      );
+    }
     final menu = _stashOpen
         ? StashPanel(
             key: ValueKey(_market.league),
@@ -1061,6 +1113,7 @@ class _AppState extends State<App> with WindowListener {
             quotes: _market.rewards,
           )
         : SettingsPanel(
+            // onAtlas: () => _showAtlas(true),
             onStash: () => _showStash(true),
             expedition: _expedition,
             updates: widget.updates,

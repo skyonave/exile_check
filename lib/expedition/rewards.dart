@@ -21,11 +21,28 @@ class RewardReader {
   final _names = <String, Set<TradeAsset>>{};
   // Cut skills must never inherit the price of an uncut gem of the same level.
   static final _gem = RegExp(
-    r'^\s*(?:уро[вь]?ень\s+умения\s+\d{1,2}|умение|поддержка|'
+    r'^\s*[0Ii#|\[\] ]{0,6}(?:(?:уро[вь]?ень\s+)?умения\s+\d{1,2}|умение|поддержка|'
     r'skill\s+level\s+\d{1,2}|(?:level\s+\d{1,2}\s+)?(?:skill|support))\s*[:：]\s*(.+)$',
     caseSensitive: false,
   );
   static bool gemLabel(String text) => _gem.hasMatch(text);
+  // The pile is a recipe, not a quoted unit of Verisium. No quantity is
+  // visible in the book, so keep it separate from recognition failures.
+  static bool verisiumPile(String text) =>
+      const {'грудаверизия', 'verisiumpile'}.contains(_key(text));
+
+  // Adjacent runeshapes can be read as punctuation or an isolated 0.
+  // Only strip them before a known label with a fully readable level.
+  static final _flux = RegExp(
+    r'^[0i#|\[\] .:]{0,8}((?:чародейский\s+расплав|thaumaturgic\s+flux)\s*'
+    r'\(?(?:уровень|level)\s*(\d{1,2})\)?)\s*(\(\s*[0-9ilтз|]{1,4}\s*\))?$',
+  );
+  static String _clean(String text) {
+    final lower = keyOf(text);
+    final flux = _flux.firstMatch(lower);
+    return flux == null ? lower : '${flux[1]} ${flux[3] ?? ''}'.trim();
+  }
+
   static final _prefix = RegExp(
     r'(?<![а-яёa-z0-9])([0-9ilrtтз|]{1,4})\s*[xх×]\s*',
     caseSensitive: false,
@@ -142,7 +159,7 @@ class RewardReader {
     var best = 100;
     List<Reward> chosen = [];
     var conflict = false;
-    final readings = alternatives.map(keyOf).toList();
+    final readings = alternatives.map(_clean).toList();
     // Both OCR languages read the same strip. One can merge "(1)" into
     // "О)" while the other can still read the stack size but not the name.
     final counts = {

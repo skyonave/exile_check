@@ -30,7 +30,7 @@ struct Layer {
   }
 };
 
-Layer prices, highlight, offers, offerMarks, bookReport, inventory;
+Layer prices, highlight, offers, offerMarks, bookReport, inventory, atlas, atlasMarks;
 HWND checker = nullptr;
 flutter::BinaryMessenger* overlayMessenger = nullptr;
 
@@ -102,6 +102,8 @@ LRESULT CALLBACK LabelsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto& layer = book ? bookReport : hwnd == highlight.window ? highlight :
                   hwnd == offerMarks.window ? offerMarks :
                   hwnd == inventory.window ? inventory :
+                  hwnd == atlas.window ? atlas :
+                  hwnd == atlasMarks.window ? atlasMarks :
                   hwnd == offers.window ? offers : prices;
     POINT origin{};
     if (!Locate(layer, origin)) {
@@ -137,7 +139,8 @@ bool Paint(Layer& layer, const flutter::EncodableList& args) {
                          : SIZE{client.right, client.bottom};
   if (book && !layer.viewport.cx) layer.viewport.cx = client.right;
   POINT at{};
-  if (!Locate(layer, at) || width <= 0 || width > (sized ? 2560 : 1024) ||
+  const int max_width = &layer == &atlasMarks ? 12960 : sized ? 2560 : 1024;
+  if (!Locate(layer, at) || width <= 0 || width > max_width ||
       height <= 0 || height > (&layer == &highlight ? 2560 : 8640) ||
       layer.offset.x < 0 || layer.offset.y < 0 ||
       layer.offset.x > client.right - width ||
@@ -240,6 +243,8 @@ void RegisterLayer(flutter::BinaryMessenger* messenger, const char* channel_name
 void ClearGameOverlays() {
   bookReport.Clear();
   inventory.Clear();
+  atlas.Clear();
+  atlasMarks.Clear();
   prices.Clear();
   offers.Clear();
   offerMarks.Clear();
@@ -254,6 +259,8 @@ void RegisterGameOverlays(flutter::BinaryMessenger* messenger, HWND owner) {
   RegisterLayer(messenger, "exile_check/expedition", prices);
   RegisterLayer(messenger, "exile_check/book_report", bookReport);
   RegisterLayer(messenger, "exile_check/inventory", inventory);
+  RegisterLayer(messenger, "exile_check/atlas", atlas);
+  RegisterLayer(messenger, "exile_check/atlas_marks", atlasMarks);
   RegisterLayer(messenger, "exile_check/offers", offers);
   RegisterLayer(messenger, "exile_check/offer_marks", offerMarks);
   RegisterLayer(messenger, "exile_check/stash", highlight);

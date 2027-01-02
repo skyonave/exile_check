@@ -16,6 +16,7 @@ typedef ScanPage = ({
   int edge,
   int height,
   int skippedGems,
+  int verisiumPiles,
   List<RewardLine> lines,
 });
 
@@ -129,6 +130,7 @@ ScanPage parsePage(Scan scan, RewardReader reader) {
       .toList();
   final rewards = <RewardLine>[];
   var skippedGems = 0;
+  var verisiumPiles = 0;
   for (final line in lines.skip(1)) {
     final parts = line.split('\t');
     final items = reader.read(parts.skip(1));
@@ -136,6 +138,8 @@ ScanPage parsePage(Scan scan, RewardReader reader) {
       rewards.add((y: int.parse(parts.first), rewards: items));
     } else if (parts.skip(1).any(RewardReader.gemLabel)) {
       skippedGems++;
+    } else if (parts.skip(1).any(RewardReader.verisiumPile)) {
+      verisiumPiles++;
     }
   }
   return (
@@ -144,6 +148,7 @@ ScanPage parsePage(Scan scan, RewardReader reader) {
     edge: meta[1],
     height: meta[2],
     skippedGems: skippedGems,
+    verisiumPiles: verisiumPiles,
     lines: rewards,
   );
 }

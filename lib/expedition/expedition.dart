@@ -301,10 +301,13 @@ class Expedition extends ChangeNotifier {
           'rows': rows,
           'matched': page.lines.length,
           'skippedGems': page.skippedGems,
-          'unmatched': (rows - page.lines.length - page.skippedGems).clamp(
-            0,
-            rows,
-          ),
+          'verisiumPiles': page.verisiumPiles,
+          'unmatched':
+              (rows - page.lines.length - page.skippedGems - page.verisiumPiles)
+                  .clamp(
+                    0,
+                    rows,
+                  ),
           'lines': [
             for (final row in page.lines)
               {
@@ -323,7 +326,7 @@ class Expedition extends ChangeNotifier {
           _status(ExpeditionStatus.noOcr);
         } else if (page.lines.isEmpty) {
           _status(
-            page.skippedGems > 0
+            page.skippedGems > 0 || page.verisiumPiles > 0
                 ? ExpeditionStatus.noPrices
                 : ExpeditionStatus.unknown,
           );

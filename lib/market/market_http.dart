@@ -63,15 +63,31 @@ class MarketError implements Exception {
 }
 
 class MarketPause extends MarketError {
-  MarketPause(String source, this.until, {this.preventive = false, int? status})
-    : super(
-        preventive ? 'Trade · близко к лимиту' : '$source · пауза',
-        status,
-        preventive ? 'Trade · approaching rate limit' : '$source · paused',
-      );
+  MarketPause(
+    this.source,
+    this.until, {
+    this.preventive = false,
+    int? status,
+    this.blocked = false,
+  }) : super(
+         preventive
+             ? 'Trade · близко к лимиту'
+             : status == 429
+             ? '$source · лимит запросов'
+             : '$source · пауза',
+         status,
+         preventive
+             ? 'Trade · approaching rate limit'
+             : status == 429
+             ? '$source · rate limit'
+             : '$source · paused',
+       );
 
+  final String source;
   final DateTime until;
   final bool preventive;
+  // The client stopped a repeat attempt before it reached the server.
+  final bool blocked;
 }
 
 class Reply {
@@ -101,7 +117,7 @@ class MarketHttp {
     ..connectionTimeout = const Duration(seconds: 5)
     ..maxConnectionsPerHost = 2
     ..userAgent = 'ExileCheck/0.1 (Windows; personal price checker)';
-  final _pause = <String, DateTime>{};
+  final _pause = <String, ({DateTime until, int status})>{};
 
   Future<Reply> send(Uri url, {Json? body, String? etag}) {
     if (url.host == 'poe.ninja') return _send('poe.ninja', url, body, etag);
@@ -118,13 +134,18 @@ class MarketHttp {
   Future<Reply> _send(String source, Uri url, Json? body, String? etag) async {
     final now = _now();
     final blocked = _pause[source];
-    if (blocked != null && blocked.isAfter(now)) {
-      throw MarketPause(source, blocked);
+    if (blocked != null && blocked.until.isAfter(now)) {
+      throw MarketPause(
+        source,
+        blocked.until,
+        status: blocked.status,
+        blocked: true,
+      );
     }
     if (source == 'Trade') {
       final until = _limits.pauseUntil(url);
       if (until != null && until.isAfter(now)) {
-        throw MarketPause(source, until, preventive: true);
+        throw MarketPause(source, until, preventive: true, blocked: true);
       }
     }
     HttpClientRequest? request;
@@ -162,7 +183,7 @@ class MarketHttp {
               int.tryParse(res.headers.value('retry-after') ?? '') ?? 60;
           if ([401, 403, 429, 503].contains(status)) {
             final until = _now().add(Duration(seconds: retry));
-            _pause[source] = until;
+            _pause[source] = (until: until, status: status);
             if (status == 429) {
               throw MarketPause(source, until, status: 429);
             }

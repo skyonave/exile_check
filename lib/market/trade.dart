@@ -314,6 +314,21 @@ class TradeFailure extends MarketError {
   };
 }
 
+// Preserve the countdown while recording the query for the failed step.
+class TradePause extends MarketPause {
+  TradePause(MarketPause cause, Json body, this.phase)
+    : request = cause.blocked && phase != 'fetch' ? null : body,
+      super(
+        cause.source,
+        cause.until,
+        status: cause.status,
+        preventive: cause.preventive,
+        blocked: cause.blocked,
+      );
+  final Json? request;
+  final String phase;
+}
+
 class Results {
   const Results(
     this.total,
@@ -711,8 +726,8 @@ class Trade {
     final Json reply;
     try {
       reply = object((await cache.send(url, body: body)).data);
-    } on MarketPause {
-      rethrow;
+    } on MarketPause catch (pause) {
+      throw TradePause(pause, body, paginate ? 'search' : 'reference');
     } on MarketError catch (error) {
       throw TradeFailure(error, body, paginate ? 'search' : 'reference');
     }
@@ -762,8 +777,8 @@ class Trade {
       final Json fetched;
       try {
         fetched = object((await cache.send(fetch)).data);
-      } on MarketPause {
-        rethrow;
+      } on MarketPause catch (pause) {
+        throw TradePause(pause, body, 'fetch');
       } on MarketError catch (error) {
         throw TradeFailure(error, body, 'fetch');
       }

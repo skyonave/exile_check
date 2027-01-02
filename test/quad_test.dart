@@ -7,6 +7,7 @@ import 'package:exile_check/catalog/trade_assets.dart';
 import 'package:exile_check/market/market_http.dart';
 import 'package:exile_check/market/ninja.dart';
 import 'package:exile_check/stash/offer_marks.dart';
+import 'package:exile_check/stash/digits.dart';
 import 'package:exile_check/stash/quad.dart';
 import 'package:exile_check/stash/quad_catalog.dart';
 import 'package:exile_check/stash/reader.dart';
@@ -51,6 +52,69 @@ void _place(StashFrame frame, int col, int row, int w, int h, Uint8List rgba) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('inventory follows raised dividers while keeping the right anchor', () {
+    const width = 720, left = width - 691;
+    for (final shift in [0, -4]) {
+      final pixels = Uint8List(width * _height * 4);
+      final frame = StashFrame(pixels, width, _height);
+      final top = 632 + shift;
+      for (var y = 0; y < 280; y++) {
+        for (var x = 0; x < 672; x++) {
+          if (y % 56 != 0 && x % 56 != 0) continue;
+          final k = ((top + y) * width + left + x) * 4;
+          pixels.fillRange(k, k + 3, 24);
+        }
+      }
+      const anchor = QuadLayout(left - 18, 497, tab: StashTab.inventory);
+      final layout = QuadLayout.detect(frame, offer: anchor)!;
+      expect(layout.dx, anchor.dx);
+      expect(layout.dy, shift == 0 ? 497 : lessThan(497));
+      expect(layout.dy, greaterThanOrEqualTo(495));
+      // The visible trim stays put when items hide different dividers.
+      for (var x = left; x < left + 672; x++) {
+        pixels[(914 * width + x) * 4 + 2] = 76;
+      }
+      final aligned = QuadLayout.detect(frame, offer: anchor)!;
+      expect(aligned.dy, 496);
+      expect(aligned.dx, anchor.dx);
+    }
+  });
+
+  test(
+    'gem labels distinguish XIX from IX, XIV and XX and reject missing text',
+    () {
+      final patch = Uint8List(56 * 20);
+      expect(gemLevel(patch), isNull);
+      for (final (label, level) in [
+        ('I', 1),
+        ('IV', 4),
+        ('IX', 9),
+        ('XIV', 14),
+        ('XIX', 19),
+        ('XX', 20),
+      ]) {
+        patch.fillRange(0, patch.length, 0);
+        var end = 49;
+        for (final letter in label.split('').reversed) {
+          for (var y = 0; y < 11; y++) {
+            final line = (4 + y) * 56 + end;
+            final inset = letter == 'V' ? (y * .3).round() : (y * .6).round();
+            if (letter == 'I') {
+              patch.fillRange(line - 1, line + 1, 255);
+            } else {
+              patch.fillRange(line - 7 + inset, line - 5 + inset, 255);
+              patch.fillRange(line - 1 - inset, line + 1 - inset, 255);
+            }
+          }
+          end -= letter == 'I' ? 4 : 10;
+        }
+        expect(gemLevel(patch), level, reason: label);
+      }
+      patch.fillRange(0, patch.length, 200);
+      expect(gemLevel(patch), isNull);
+    },
+  );
+
   test(
     'inventory needs title, counter and grid, only backpack cells trigger refresh',
     () async {
@@ -86,17 +150,89 @@ void main() {
       rect(270, 350, 55, 55, 70, 80, 180);
       rect(200, 928, 250, 27, 90, 90, 90);
       expect(probe(first.signature)!.capture, isNull);
+      rect(left + 1, top + 1, 54, 54, 220, 50, 45);
       rect(left + 11 * 56 + 1, top + 4 * 56 + 1, 54, 54, 70, 80, 180);
       final next = probe(first.signature)!.capture!;
       final index = QuadIndex()
+        ..add('base', _icon(220, 50, 45), 1, 1, base: true)
         ..add('item', _icon(70, 80, 180), 1, 1, single: true);
       final result = await next.read(index: index);
       expect(result.read.stackSizes, {59: 1});
+      expect(next.inventoryPositions, 2);
       expect(next.reportCrop, isNull);
       rect(255, 60, 220, 25, 0, 0, 0);
       expect(probe(first.signature), isNull);
     },
   );
+
+  test('inventory resolves similar essences only with distinct colour', () {
+    final frame = _frame(step: 56);
+    final a = _icon(75, 155, 190), b = _icon(83, 147, 190);
+    final index = QuadIndex()
+      ..add('greater-essence-of-a', a, 1, 1, single: true)
+      ..add('greater-essence-of-b', b, 1, 1, single: true);
+    _place(frame, 0, 0, 2, 2, a);
+    _place(frame, 2, 0, 2, 2, b);
+    _place(frame, 4, 0, 2, 2, _icon(79, 151, 190));
+    const layout = QuadLayout(0, 0, tab: StashTab.inventory);
+    final result = index.read(frame, layout: layout)!;
+    expect(result.counts, {
+      'greater-essence-of-a': 1,
+      'greater-essence-of-b': 1,
+    });
+    expect(result.pending.single.slot, 2);
+  });
+
+  test('Quad requires consensus on partial and full wide stacks', () {
+    expect(wideStackConsensus({702: 4}), 702);
+    expect(wideStackConsensus({702: 2}), isNull);
+    expect(wideStackConsensus({702: 3, 703: 2}), isNull);
+    expect(wideStackConsensus({100: 3, 1000: 2}), 1000);
+    expect(wideStackConsensus({100: 4, 1000: 1}), isNull);
+    expect(wideStackConsensus({1000: 2, 700: 2}), isNull);
+  });
+
+  test('Quad keeps identical rune symbols ambiguous', () {
+    final frame = _frame();
+    final art = _icon(102, 88, 184);
+    _place(frame, 0, 0, 1, 1, art);
+    final index = QuadIndex()
+      ..add('ancient-rune-of-a', art, 1, 1)
+      ..add('ancient-rune-of-b', art, 1, 1);
+    final read = index.read(frame, layout: const QuadLayout(0, 0))!;
+    expect(read.counts, isEmpty);
+    expect(
+      read.pending.single.candidates,
+      unorderedEquals(['ancient-rune-of-a', 'ancient-rune-of-b']),
+    );
+  });
+
+  test('Quad rejects a tablet with charges obscuring its centre', () {
+    final frame = _frame();
+    final art = _icon(68, 78, 87);
+    _place(frame, 0, 0, 1, 1, art);
+    for (var y = 8; y < 20; y++) {
+      for (var x = 7; x < 21; x++) {
+        final k = ((135 + y) * _width + 18 + x) * 4;
+        frame.bgra.fillRange(k, k + 3, (x ~/ 3).isEven ? 255 : 0);
+      }
+    }
+    final index = QuadIndex()
+      ..add('base:tablet', art, 1, 1, base: true, tablet: true);
+    final decisions = <Map<String, Object>>[];
+    final read = index.read(
+      frame,
+      layout: const QuadLayout(0, 0),
+      decisions: decisions,
+    )!;
+    expect(
+      decisions.single['decision'],
+      'tablet',
+      reason: decisions.toString(),
+    );
+    expect(read.pending, isEmpty);
+    expect(read.counts, isEmpty);
+  });
 
   test('Quad confirms the currency family around the III tier label', () {
     final frame = _frame();

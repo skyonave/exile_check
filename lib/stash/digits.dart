@@ -51,6 +51,7 @@ int? stackSize(
   bool wideStack = false,
   bool compact = false,
   bool fragments = false,
+  bool wideStart = false,
   bool brightArt = false,
   int tier = 1,
 }) {
@@ -63,9 +64,12 @@ int? stackSize(
     var score = 0.0, best = -1, x0 = 0, y0 = 0;
     // At fractional scales the first glyph can start flush with the patch.
     final minY = checkOutline && n == 0 ? 0 : math.max(0, top - 1);
+    // At small scales the left edge of an inventory digit can be two
+    // samples farther right. Keep the normal spacing for later digits.
+    final extra = wideStart && n == 0 ? 2 : 0;
     for (var d = n == 0 ? 1 : 0; d < templates.length; d++) {
       final mask = templates[d].$2;
-      for (var x = left - 1; x <= left + 2; x++) {
+      for (var x = left - 1; x <= left + 2 + extra; x++) {
         if (x + mask[0].length > 56) continue;
         for (var y = minY; y <= math.min(4, top + 1); y++) {
           var dot = 0, energy = 0, target = 0;
@@ -89,7 +93,7 @@ int? stackSize(
           final match =
               dot / math.sqrt(target * math.max(energy, target * .30));
           // A late start often matches only the right edge of a wider digit.
-          final adjusted = match - (x == left + 2 ? 0.03 : 0);
+          final adjusted = match - (x >= left + 2 ? 0.03 : 0);
           if (adjusted > score) {
             score = adjusted;
             best = d;
@@ -147,4 +151,74 @@ int? stackSize(
     top = y0;
   }
   return value == 0 ? null : value;
+}
+
+// Uncut gems share artwork across levels. Compare the complete Roman label,
+// including the space before it, so IX cannot win on the suffix of XIX.
+const _levels =
+    'I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX';
+
+// Ink positions relative to the right edge of an 11-pixel high label.
+final _labels = [
+  for (final label in _levels.split(' ')) _romanLabel(label),
+];
+
+({int width, List<int> ink}) _romanLabel(String label) {
+  final ink = <int>[];
+  var right = 0;
+  for (final letter in label.split('').reversed) {
+    final width = letter == 'I' ? 2 : 8;
+    for (var y = 0; y < 11; y++) {
+      final inset = switch (letter) {
+        'I' => 0.0,
+        'V' => .3 * y,
+        _ => .6 * y,
+      };
+      for (var x = 0; x < width; x++) {
+        if ((x - .5 - inset).abs() <= 1 ||
+            (width - 1.5 - x - inset).abs() <= 1) {
+          ink.add(y * 56 - right - x);
+        }
+      }
+    }
+    right += width + 2;
+  }
+  return (width: right + 4, ink: ink);
+}
+
+// Read the lower 20 rows of a normalized 56-pixel cell. Leave indistinct
+// or conflicting levels unresolved.
+int? gemLevel(Uint8List patch) {
+  if (patch.length != 56 * 20) return null;
+  var best = 0.0, runnerUp = 0.0;
+  int? level;
+  for (final (index, label) in _labels.indexed) {
+    var score = 0.0;
+    for (var top = 2; top <= 7; top++) {
+      for (var right = 47; right <= 51; right++) {
+        final origin = top * 56 + right;
+        var energy = 0, dot = 0;
+        for (var y = -1; y <= 11; y++) {
+          for (var x = -2; x < label.width; x++) {
+            final value = patch[origin + y * 56 - x];
+            energy += value * value;
+          }
+        }
+        for (final i in label.ink) {
+          dot += patch[origin + i];
+        }
+        final n = label.ink.length;
+        if (dot < n * 115) continue;
+        score = math.max(score, dot / math.sqrt(n * energy));
+      }
+    }
+    if (score > best) {
+      runnerUp = best;
+      best = score;
+      level = index + 1;
+    } else {
+      runnerUp = math.max(runnerUp, score);
+    }
+  }
+  return best >= .82 && best - runnerUp >= .06 ? level : null;
 }

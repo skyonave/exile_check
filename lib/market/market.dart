@@ -115,10 +115,15 @@ class LiveMarket implements Market {
         exactBase: exactBase,
       );
     } on MarketError catch (error) {
-      if (error.status != null) {
+      if (error.status != null && !(error is MarketPause && error.blocked)) {
         final item = check.item;
+        final detail = switch (error) {
+          TradeFailure() => ' ${error.phase} ${error.reason ?? "failed"}',
+          TradePause() => ' ${error.phase}',
+          _ => '',
+        };
         diagnostics.event(
-          'trade HTTP ${error.status}${error is TradeFailure ? ' ${error.phase} ${error.reason ?? "failed"}' : ''} '
+          'trade HTTP ${error.status}$detail '
           '${item.english ? 'en' : 'ru'} ${item.rarity.name} exact=$exactBase '
           'ilvl=${item.itemLevel} sockets=${item.sockets.length}',
         );
